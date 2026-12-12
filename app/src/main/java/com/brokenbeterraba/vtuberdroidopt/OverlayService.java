@@ -244,7 +244,11 @@ public final class OverlayService extends Service {
         android.content.IntentFilter touchFilter = new android.content.IntentFilter();
         touchFilter.addAction(ACTION_TOUCH_GAZE);
         touchFilter.addAction(ACTION_TOUCH_GAZE_ENABLED);
-        registerReceiver(touchGazeReceiver, touchFilter);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(touchGazeReceiver, touchFilter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(touchGazeReceiver, touchFilter);
+        }
     }
 
     @Override
