@@ -84,7 +84,8 @@ public final class OverlayService extends Service {
     private native void nativeSetFaceTracking(boolean enabled, float yaw, float pitch, float roll,
                                               float leftEyeOpen, float rightEyeOpen,
                                               float gazeX, float gazeY, float mouthOpen,
-                                              float mouthForm, float brow, float eyeSquint,
+                                              float mouthForm, float browLeft, float browRight,
+                                              float eyeSquintLeft, float eyeSquintRight,
                                               float cheekPuff, float smoothing);
     private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb, int renderFps);
 
