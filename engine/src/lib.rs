@@ -5,7 +5,7 @@ use std::{
     ptr::NonNull,
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -22,7 +22,7 @@ use mocari::{
     render::wgpu::{WgpuLive2dRenderer, WgpuModelRenderer, WgpuTexture, preferred_surface_format},
 };
 
-static RUNNING: AtomicBool = AtomicBool::new(false);
+static ENGINE_SESSION: AtomicU64 = AtomicU64::new(0);
 static SURFACE_WIDTH: AtomicU32 = AtomicU32::new(220);
 static SURFACE_HEIGHT: AtomicU32 = AtomicU32::new(260);
 static LIP_SYNC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
@@ -141,7 +141,7 @@ impl Engine {
         }
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
+            backends: wgpu::Backends::GL,
             flags: wgpu::InstanceFlags::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             backend_options: wgpu::BackendOptions::default(),
@@ -168,7 +168,11 @@ impl Engine {
             force_fallback_adapter: false,
             compatible_surface: Some(&surface),
             apply_limit_buckets: false,
-        }).await.map_err(|e| format!("Vulkan adapter unavailable: {e}"))?;
+        }).await.map_err(|e| format!("OpenGL ES adapter unavailable: {e}"))?;
+
+        let adapter_info = adapter.get_info();
+        info!("[engine] selected graphics backend={:?}, device={}, driver={}, driver_info={}",
+            adapter_info.backend, adapter_info.name, adapter_info.driver, adapter_info.driver_info);
 
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("VtuberDroid low-memory renderer"),
@@ -450,25 +454,27 @@ pub extern "C" fn vtuber_engine_run(
     width: u32,
     height: u32,
 ) {
-    RUNNING.store(true, Ordering::Release);
+    let session = ENGINE_SESSION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     SURFACE_WIDTH.store(width.max(1), Ordering::Relaxed);
     SURFACE_HEIGHT.store(height.max(1), Ordering::Relaxed);
     let _ = android_logger::init_once(
         android_logger::Config::default()
-            .with_max_level(log::LevelFilter::Info)
+            .with_max_level(log::LevelFilter::Debug)
             .with_tag("VtuberDroid"),
     );
 
     if window_ptr.is_null() || model_path.is_null() {
         error!("[engine] invalid native window or model path");
-        RUNNING.store(false, Ordering::Release);
+        let _ = ENGINE_SESSION.compare_exchange(
+            session, session.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire
+        );
         return;
     }
 
     let path = unsafe {
         CStr::from_ptr(model_path).to_string_lossy().into_owned()
     };
-    info!("[engine] starting model: {path}");
+    info!("[engine] starting OpenGL ES model session={session}: {path} ({width}x{height})");
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut engine = pollster::block_on(Engine::new(
@@ -479,7 +485,7 @@ pub extern "C" fn vtuber_engine_run(
         ))?;
 
         let frame_interval = Duration::from_nanos(1_000_000_000 / TARGET_FPS);
-        while RUNNING.load(Ordering::Acquire) {
+        while ENGINE_SESSION.load(Ordering::Acquire) == session {
             let frame_start = Instant::now();
             let next_width = SURFACE_WIDTH.load(Ordering::Relaxed).max(1);
             let next_height = SURFACE_HEIGHT.load(Ordering::Relaxed).max(1);
@@ -510,12 +516,14 @@ pub extern "C" fn vtuber_engine_run(
         Ok(Err(message)) => error!("[engine] startup failed: {message}"),
         Err(_) => error!("[engine] recovered from a rendering panic"),
     }
-    RUNNING.store(false, Ordering::Release);
+    let _ = ENGINE_SESSION.compare_exchange(
+        session, session.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire
+    );
 }
 
 #[no_mangle]
 pub extern "C" fn vtuber_engine_stop() {
-    RUNNING.store(false, Ordering::Release);
+    ENGINE_SESSION.fetch_add(1, Ordering::AcqRel);
 }
 
 #[no_mangle]
