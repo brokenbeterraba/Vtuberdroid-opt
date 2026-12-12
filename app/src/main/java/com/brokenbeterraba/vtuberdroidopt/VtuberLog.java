@@ -39,18 +39,19 @@ public final class VtuberLog {
     public static void initialize(Context context) {
         synchronized (LOCK) {
             appContext = context.getApplicationContext();
-            if (logDirectory == null || !logDirectory.canWrite()) {
-                File shared = new File(Environment.getExternalStorageDirectory(),
-                        "vtuberdroid/logs");
-                if (ensureDirectory(shared)) {
-                    logDirectory = shared;
-                } else {
-                    File external = appContext.getExternalFilesDir("logs");
-                    if (ensureDirectory(external)) logDirectory = external;
-                    else {
-                        File internal = new File(appContext.getFilesDir(), "logs");
-                        if (ensureDirectory(internal)) logDirectory = internal;
-                    }
+
+            // Always retry the requested shared folder. The first initialize()
+            // may happen before Android grants storage permission.
+            File shared = new File(Environment.getExternalStorageDirectory(),
+                    "vtuberdroid/logs");
+            if (ensureDirectory(shared)) {
+                logDirectory = shared;
+            } else if (logDirectory == null || !logDirectory.canWrite()) {
+                File external = appContext.getExternalFilesDir("logs");
+                if (ensureDirectory(external)) logDirectory = external;
+                else {
+                    File internal = new File(appContext.getFilesDir(), "logs");
+                    if (ensureDirectory(internal)) logDirectory = internal;
                 }
             }
 
@@ -59,8 +60,8 @@ public final class VtuberLog {
                 if (sessionName == null) {
                     sessionName = "session-" + new SimpleDateFormat(
                             "yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".log";
-                    sessionLog = new File(logDirectory, sessionName);
                 }
+                sessionLog = new File(logDirectory, sessionName);
             }
 
             installCrashHandlerLocked();
