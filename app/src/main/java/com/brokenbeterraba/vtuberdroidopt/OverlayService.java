@@ -7,6 +7,8 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
+import android.content.ComponentCallbacks;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -102,6 +104,10 @@ public final class OverlayService extends Service {
     private float dragY;
     private int originalX;
     private int originalY;
+    private int portraitX = -1, portraitY = -1;
+    private int landscapeX = -1, landscapeY = -1;
+    private boolean lastLandscape;
+    private ComponentCallbacks orientationCallbacks;
 
     private AudioRecord audioRecord;
     private Thread audioThread;
@@ -160,6 +166,14 @@ public final class OverlayService extends Service {
             VtuberLog.e("OverlayService", "Could not load vtuberdroid_bridge", error);
         }
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        lastLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        orientationCallbacks = new ComponentCallbacks() {
+            @Override public void onConfigurationChanged(Configuration configuration) {
+                applyOrientationLayout(configuration.orientation == Configuration.ORIENTATION_LANDSCAPE);
+            }
+            @Override public void onLowMemory() { }
+        };
+        registerComponentCallbacks(orientationCallbacks);
         createNotificationChannel();
     }
 
@@ -419,10 +433,47 @@ public final class OverlayService extends Service {
 
     private void updateOverlaySize() {
         if (surfaceView == null || windowParams == null) return;
-        windowParams.width = Math.max(dp(120), (int) (dp(220) * scale));
-        windowParams.height = Math.max(dp(140), (int) (dp(260) * scale));
+        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        windowParams.width = Math.max(dp(120), (int) (dp(landscape ? 260 : 220) * scale));
+        windowParams.height = Math.max(dp(140), (int) (dp(landscape ? 220 : 260) * scale));
         try { windowManager.updateViewLayout(surfaceView, windowParams); }
         catch (RuntimeException ignored) { }
+    }
+
+    private void applyOrientationLayout(boolean landscape) {
+        if (surfaceView == null || windowParams == null || !overlayAdded) return;
+        if (lastLandscape) {
+            landscapeX = windowParams.x;
+            landscapeY = windowParams.y;
+        } else {
+            portraitX = windowParams.x;
+            portraitY = windowParams.y;
+        }
+        lastLandscape = landscape;
+        windowParams.width = Math.max(dp(120), (int) (dp(landscape ? 260 : 220) * scale));
+        windowParams.height = Math.max(dp(140), (int) (dp(landscape ? 220 : 260) * scale));
+        if (landscape && landscapeX >= 0) {
+            windowParams.x = landscapeX;
+            windowParams.y = landscapeY;
+        } else if (!landscape && portraitX >= 0) {
+            windowParams.x = portraitX;
+            windowParams.y = portraitY;
+        }
+        android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
+        windowManager.getDefaultDisplay().getRealMetrics(metrics);
+        // Keep intentional off-screen placement. Only recover when the entire
+        // overlay is outside the new orientation's display bounds.
+        boolean completelyOutside = windowParams.x >= metrics.widthPixels
+                || windowParams.y >= metrics.heightPixels
+                || windowParams.x + windowParams.width <= 0
+                || windowParams.y + windowParams.height <= 0;
+        if (completelyOutside) {
+            windowParams.x = dp(24);
+            windowParams.y = dp(landscape ? 24 : 120);
+            VtuberLog.i("Overlay", "Overlay was fully outside after rotation; restored to visible position");
+        }
+        try { windowManager.updateViewLayout(surfaceView, windowParams); }
+        catch (RuntimeException error) { VtuberLog.w("Overlay", "Orientation layout update failed: " + error); }
     }
 
     private void startMicrophone() {
@@ -917,16 +968,17 @@ public final class OverlayService extends Service {
 
         yaw = clamp((yaw - faceBaseYaw) * headGain, -60.0f, 60.0f);
         pitch = clamp((pitch - faceBasePitch) * headGain, -60.0f, 60.0f);
-        roll = clamp((roll - faceBaseRoll) * headGain, -60.0f, 60.0f);
+        roll = AppSettings.bool(this, AppSettings.HEAD_ROLL_ENABLED, true)
+                ? clamp((roll - faceBaseRoll) * headGain, -60.0f, 60.0f) : 0.0f;
 
         float blinkLeft = score(blend, "eyeBlinkLeft");
         float blinkRight = score(blend, "eyeBlinkRight");
         float squintLeft = expressionScore(blend, "eyeSquintLeft");
         float squintRight = expressionScore(blend, "eyeSquintRight");
-        float leftEyeOpen = clamp(1.0f - Math.max(blinkLeft * blinkGain,
-                squintLeft * expressionGain * 0.72f), 0.0f, 1.0f);
-        float rightEyeOpen = clamp(1.0f - Math.max(blinkRight * blinkGain,
-                squintRight * expressionGain * 0.72f), 0.0f, 1.0f);
+        // Squint is an eye-smile channel, not a blink. Mixing it into EyeOpen
+        // made smiling close the eyes even when the user was not blinking.
+        float leftEyeOpen = clamp(1.0f - blinkLeft * blinkGain, 0.0f, 1.0f);
+        float rightEyeOpen = clamp(1.0f - blinkRight * blinkGain, 0.0f, 1.0f);
 
         float lookLeft = score(blend, "eyeLookOutLeft") - score(blend, "eyeLookInLeft");
         float lookRight = score(blend, "eyeLookInRight") - score(blend, "eyeLookOutRight");
@@ -938,8 +990,11 @@ public final class OverlayService extends Service {
         float jaw = expressionScore(blend, "jawOpen");
         float funnel = expressionScore(blend, "mouthFunnel");
         float mouthOpen = clamp(Math.max(jaw, funnel * 0.60f) * mouthGain, 0.0f, 1.0f);
-        float smile = (expressionScore(blend, "mouthSmileLeft")
-                + expressionScore(blend, "mouthSmileRight")) * 0.5f;
+        float smileLeft = expressionScore(blend, "mouthSmileLeft");
+        float smileRight = expressionScore(blend, "mouthSmileRight");
+        // A max/mean blend keeps a slightly occluded cheek from suppressing a smile.
+        float smile = Math.max(smileLeft, smileRight) * 0.75f
+                + (smileLeft + smileRight) * 0.125f;
         float frown = (expressionScore(blend, "mouthFrownLeft")
                 + expressionScore(blend, "mouthFrownRight")) * 0.5f;
         float mouthPress = (expressionScore(blend, "mouthPressLeft")
@@ -1248,6 +1303,10 @@ public final class OverlayService extends Service {
     @Override
     public void onDestroy() {
         VtuberLog.i("OverlayService", "onDestroy");
+        if (orientationCallbacks != null) {
+            try { unregisterComponentCallbacks(orientationCallbacks); } catch (RuntimeException ignored) { }
+            orientationCallbacks = null;
+        }
         stopMedia();
         removeOverlay();
         super.onDestroy();

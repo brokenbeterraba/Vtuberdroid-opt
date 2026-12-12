@@ -19,6 +19,7 @@ public final class AppSettings {
     public static final String SMOOTHING = "smoothing";
     public static final String RECENTER_PROFILE = "recenter_profile";
     public static final String AUTO_RECENTER_LOST = "auto_recenter_lost";
+    public static final String HEAD_ROLL_ENABLED = "head_roll_enabled";
 
     private AppSettings() { }
     public static SharedPreferences prefs(Context c) {
@@ -50,7 +51,7 @@ public final class AppSettings {
     public static int cameraFps(Context c) { return parseStringInt(c, CAMERA_FPS, 15); }
     public static int renderFps(Context c) { return parseStringInt(c, RENDER_FPS, 24); }
     public static int textureSide(Context c) { return parseStringInt(c, TEXTURE_SIDE, 512); }
-    public static int textureBudget(Context c) { return parseStringInt(c, TEXTURE_BUDGET, 24); }
+    public static int textureBudget(Context c) { return Math.min(100, Math.max(8, parseStringInt(c, TEXTURE_BUDGET, 64))); }
     public static float headSensitivity(Context c) { return integer(c, SENSITIVITY_HEAD, 150) / 100.0f; }
     public static float blinkSensitivity(Context c) { return integer(c, SENSITIVITY_BLINK, 165) / 100.0f; }
     public static float mouthSensitivity(Context c) { return integer(c, SENSITIVITY_MOUTH, 150) / 100.0f; }

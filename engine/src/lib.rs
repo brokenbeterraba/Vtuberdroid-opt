@@ -1,6 +1,7 @@
 use std::{
     ffi::{CStr, c_char, c_void},
     io::{self, Cursor},
+    fs,
     path::Path,
     ptr::NonNull,
     sync::{
@@ -18,6 +19,7 @@ use mocari::{
     Breath, EyeBlink, LipSync, ModelAnimator, MotionManager, MotionPlayer, MotionPriority,
     assets::{AssetSource, load_model_runtime_from_source},
     core::Matrix44,
+    json::Physics3,
     expression::load_expression,
     motion::load_motion,
     render::wgpu::{WgpuLive2dRenderer, WgpuModelRenderer, WgpuTexture, preferred_surface_format},
@@ -45,11 +47,11 @@ static FACE_EYE_SQUINT_RIGHT_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_CHEEK_PUFF_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_SMOOTHING_BITS: AtomicU32 = AtomicU32::new(0.65f32.to_bits());
 static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(512);
-static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(24);
+static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(64);
 static RENDER_FPS: AtomicU32 = AtomicU32::new(24);
 
 const MAX_SOURCE_TEXTURE_SIDE: u32 = 4096;
-const MAX_TOTAL_TEXTURE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_TOTAL_TEXTURE_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_FRAME_DELTA: f32 = 0.1;
 
 struct MobileAssets {
@@ -297,6 +299,21 @@ impl Engine {
             .ok_or_else(|| "model path has no parent directory".to_string())?;
 
         let mut runtime = loaded.runtime().clone();
+        if let Some(physics_file) = runtime.model().physics() {
+            let physics_path = model_dir.join(physics_file);
+            match fs::read_to_string(&physics_path)
+                .map_err(|error| format!("could not read physics file: {error}"))
+                .and_then(|source| Physics3::from_json_str(&source)
+                    .map_err(|error| format!("invalid physics3.json: {error}"))) {
+                Ok(physics) => {
+                    runtime.set_physics(physics);
+                    info!("[engine] Cubism physics loaded: {}", physics_path.display());
+                }
+                Err(error) => warn!("[engine] Cubism physics disabled: {error}"),
+            }
+        } else {
+            info!("[engine] model has no physics3.json; using face/head parameters only");
+        }
         let textures = loaded.textures().iter().map(|texture| {
             texture_factory.create_rgba8_texture(
                 device,
@@ -470,6 +487,9 @@ impl Engine {
                 self.avatar.runtime.set_parameter_by_index(*parameter_index, value);
             }
         }
+        // Apply model-authored Cubism physics after head/face parameters are set.
+        // Hair, accessories and other rigged parts now react to head movement.
+        self.avatar.runtime.apply_physics(delta);
         self.avatar.runtime.update_meshes()
             .ok_or_else(|| "face tracking mesh update failed".to_string())?;
 
@@ -693,6 +713,6 @@ pub extern "C" fn vtuber_engine_set_texture_config(
     max_texture_side: u32, memory_budget_mb: u32, render_fps: u32,
 ) {
     TEXTURE_SIDE.store(max_texture_side.clamp(128, 2048), Ordering::Relaxed);
-    TEXTURE_BUDGET_MB.store(memory_budget_mb.clamp(8, 64), Ordering::Relaxed);
+    TEXTURE_BUDGET_MB.store(memory_budget_mb.clamp(8, 100), Ordering::Relaxed);
     RENDER_FPS.store(render_fps.clamp(10, 30), Ordering::Relaxed);
 }

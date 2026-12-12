@@ -46,8 +46,8 @@ public final class AdvancedSettingsActivity extends Activity {
                 AppSettings.RENDER_FPS, new String[]{"12","15","20","24","30"}, "24");
         addSpinner(root, "Lado máximo das texturas do modelo", new String[]{"256 px", "512 px (recomendado)", "1024 px", "2048 px (pesado)"},
                 AppSettings.TEXTURE_SIDE, new String[]{"256","512","1024","2048"}, "512");
-        addSpinner(root, "Orçamento de memória para texturas", new String[]{"12 MB", "24 MB (econômico)", "32 MB", "48 MB", "64 MB (alto)"},
-                AppSettings.TEXTURE_BUDGET, new String[]{"12","24","32","48","64"}, "24");
+        addSpinner(root, "Orçamento de memória para texturas", new String[]{"24 MB", "48 MB", "64 MB (padrão)", "80 MB", "100 MB (limite)"},
+                AppSettings.TEXTURE_BUDGET, new String[]{"24","48","64","80","100"}, "64");
 
         addNote(root, "Sensibilidade do rastreamento facial");
         addSeek(root, "Movimento da cabeça", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
@@ -63,6 +63,12 @@ public final class AdvancedSettingsActivity extends Activity {
                 "A cada 10 segundos", "Somente quando perder o rosto"},
                 AppSettings.RECENTER_PROFILE,
                 new String[]{"fixed","2","5","10","lost"}, "lost");
+        CheckBox headRoll = new CheckBox(this);
+        headRoll.setText("Inclinar a cabeça junto com a personagem (rotação lateral)");
+        headRoll.setTextColor(Color.DKGRAY);
+        headRoll.setChecked(AppSettings.bool(this, AppSettings.HEAD_ROLL_ENABLED, true));
+        root.addView(headRoll);
+
         CheckBox recenter = new CheckBox(this);
         recenter.setText("Recentrar quando o rosto sair do enquadramento");
         recenter.setTextColor(Color.DKGRAY);
@@ -73,7 +79,8 @@ public final class AdvancedSettingsActivity extends Activity {
         save.setText("Salvar configurações");
         save.setAllCaps(false);
         save.setOnClickListener(v -> {
-            prefs.edit().putBoolean(AppSettings.AUTO_RECENTER_LOST, recenter.isChecked()).apply();
+            prefs.edit().putBoolean(AppSettings.AUTO_RECENTER_LOST, recenter.isChecked())
+                    .putBoolean(AppSettings.HEAD_ROLL_ENABLED, headRoll.isChecked()).apply();
             Intent update = new Intent(this, OverlayService.class);
             update.setAction(OverlayService.ACTION_CONFIG);
             startServiceCompat(update);
