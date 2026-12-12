@@ -65,6 +65,18 @@ vtuberdroid/
 
 No model assets are bundled with this repository. Use models you are licensed to use.
 
+## Optional touch-follow gaze (Shizuku / ADB)
+
+The main screen has an opt-in **Olhar acompanha onde toco na tela** switch and a separate **Depuração Wi-Fi / olhar por toque** screen. The feature is off by default and does not start reading input until the user explicitly starts capture.
+
+- Android 11+: enable Developer options → Wireless debugging, then start and pair Shizuku. Return to VtuberDroid Opt, grant its Shizuku permission, and start ADB capture.
+- Android 10: Wireless debugging pairing is not available in Android itself. Start Shizuku through ADB from a computer/USB (or another Shizuku-supported method), then start capture in the app.
+- The Shizuku UserService runs with the ADB shell identity (UID 2000) and uses `getevent -lp` to identify the touch device and `getevent -lt` to read its live coordinates.
+- The bridge observes input only; it does not inject or remap touches. Coordinates are normalized, rotated for the current display orientation, passed to the existing Live2D gaze parameters and kept in memory only. They are not written to logs or files.
+- Stop capture in the debug screen to close the ADB reader. Turn the main-screen switch off to restore FaceTrack's facial gaze.
+
+This requires the Shizuku app/server (API 13 or newer) and explicit permission. Some manufacturers restrict access to input event devices even for ADB shell; in that case the debug screen reports the capture error instead of silently pretending it works. The feature cannot be considered device-verified until tested on the target phone.
+
 ## Build
 
 GitHub Actions compiles the Rust engine for arm64-v8a, then assembles the Android APK. Open Actions and download the artifact named `VtuberDroid-Opt-debug`.
