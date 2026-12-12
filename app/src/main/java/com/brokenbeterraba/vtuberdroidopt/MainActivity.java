@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
@@ -110,7 +111,11 @@ public final class MainActivity extends Activity {
         root.addView(start);
 
         Button stop = button("Parar overlay e captura");
-        stop.setOnClickListener(v -> sendService(OverlayService.ACTION_STOP));
+        stop.setOnClickListener(v -> {
+            if (cameraSwitch != null) cameraSwitch.setChecked(false);
+            if (micSwitch != null) micSwitch.setChecked(false);
+            sendService(OverlayService.ACTION_STOP);
+        });
         root.addView(stop);
 
         cameraSwitch = new Switch(this);
