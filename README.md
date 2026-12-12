@@ -10,10 +10,10 @@ A lightweight Android Live2D overlay with native Android controls, a transparent
 - Transparent overlay surface: clear alpha to zero, then draw model geometry.
 - Mocari ModelAnimator evaluates model physics, starts an idle/first available motion, and provides eye-blink, breath and lip-sync controllers.
 - Microphone RMS is passed to the model's LipSync controller.
-- Camera2 supports front/back selection, configurable capture size and requested FPS. The camera output is selected from the sizes actually advertised by the device.
+- Camera2 supports front/back selection, configurable capture size and requested FPS; the Live2D render loop also has a configurable 10–30 FPS cap. The camera output is selected from the sizes actually advertised by the device.
 - ML Kit Face Detection processes YUV camera frames on a single in-flight worker. Head Euler angles, eye-open probabilities and mouth contours are mapped to standard Cubism parameters through JNI into the Rust renderer.
 - Face tracking has configurable head/eye/mouth gain, render-thread smoothing and reference recalibration (fixed, 2 s, 5 s, 10 s or after face loss).
-- The **Configurações avançadas** screen exposes camera, FPS, texture size and decoded texture memory limits. Defaults are 320x240 at 15 FPS, 512 px textures and a 24 MiB decoded texture budget.
+- The **Configurações avançadas** screen exposes camera, camera/render FPS, texture size and decoded texture memory limits. Defaults are 320x240 at 15 camera FPS, 24 render FPS, 512 px textures and a 24 MiB decoded texture budget.
 - Camera callbacks are guarded against stale sessions; ML Kit frames are dropped while a previous detection is still running to bound memory and CPU use.
 - Render lifecycle uses a generation counter so an old native render session cannot be restarted accidentally by a new session.
 - PNG textures are downsampled to a configurable maximum side (default 512 px), with a configurable decoded RGBA memory budget (default 24 MiB).
