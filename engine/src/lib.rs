@@ -17,6 +17,7 @@ use mocari::{
     Breath, EyeBlink, LipSync, ModelAnimator, MotionManager, MotionPlayer, MotionPriority,
     assets::{AssetSource, load_model_runtime_from_source},
     core::Matrix44,
+    expression::load_expression,
     motion::load_motion,
     render::wgpu::{WgpuLive2dRenderer, WgpuModelRenderer, WgpuTexture, preferred_surface_format},
 };
@@ -124,7 +125,6 @@ struct Engine {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    texture_factory: WgpuLive2dRenderer,
     avatar: LoadedAvatar,
     last_frame: Instant,
 }
@@ -239,7 +239,6 @@ impl Engine {
             queue,
             surface,
             config,
-            texture_factory,
             avatar,
             last_frame: Instant::now(),
         })
@@ -273,9 +272,20 @@ impl Engine {
         }).collect::<Result<Vec<_>, _>>()?;
         drop(loaded);
 
+        let mut expressions = Default::default();
+        if let Some(reference) = runtime.model().expressions().first() {
+            match load_expression(model_dir.join(reference.file())) {
+                Ok(expression) => expressions.play(expression),
+                Err(error) => warn!(
+                    "[engine] default expression '{}' could not be loaded: {}",
+                    reference.name(), error
+                ),
+            }
+        }
+
         let mut animator = ModelAnimator {
             motions: MotionManager::new(),
-            expressions: Default::default(),
+            expressions,
             eye_blink: Some(EyeBlink::default()),
             breath: Some(Breath::default()),
             look_at: None,
