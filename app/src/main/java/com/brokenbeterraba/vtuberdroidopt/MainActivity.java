@@ -86,7 +86,7 @@ public final class MainActivity extends Activity {
         root.addView(stop);
 
         cameraSwitch = new Switch(this);
-        cameraSwitch.setText("Ativar FaceTrack (câmera configurada em Avançadas)");
+        cameraSwitch.setText("Ativar FaceTrack — mantenha o rosto neutro por 1 segundo ao ligar");
         cameraSwitch.setTextColor(Color.BLACK);
         cameraSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (checked && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
