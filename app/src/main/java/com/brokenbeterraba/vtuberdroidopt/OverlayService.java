@@ -62,6 +62,8 @@ public final class OverlayService extends Service {
     static final String ACTION_STOP = "vtuberdroid.STOP";
     static final String ACTION_SCALE = "vtuberdroid.SCALE";
     static final String ACTION_TOUCH = "vtuberdroid.TOUCH";
+    static final String ACTION_TOUCH_GAZE = "com.brokenbeterraba.vtuberdroidopt.TOUCH_GAZE";
+    static final String ACTION_TOUCH_GAZE_ENABLED = "vtuberdroid.TOUCH_GAZE_ENABLED";
     static final String ACTION_MODEL = "vtuberdroid.MODEL";
     static final String ACTION_CAMERA = "vtuberdroid.CAMERA";
     static final String ACTION_MIC = "vtuberdroid.MIC";
@@ -78,6 +80,21 @@ public final class OverlayService extends Service {
     private volatile long cameraGeneration;
     private volatile int appliedTextureSide = -1;
     private volatile int appliedTextureBudgetMb = -1;
+
+    // Face tracking and touch-gaze updates can arrive on different threads.
+    // Keep a coherent snapshot and serialize all JNI updates through one lock.
+    private final Object faceTrackingLock = new Object();
+    private boolean touchGazeEnabled;
+    private float touchGazeX;
+    private float touchGazeY;
+    private boolean lastFaceTrackingEnabled;
+    private float lastYaw, lastPitch, lastRoll;
+    private float lastLeftEyeOpen = 1.0f, lastRightEyeOpen = 1.0f;
+    private float lastFaceGazeX, lastFaceGazeY;
+    private float lastMouthOpen, lastMouthForm, lastBrowLeft, lastBrowRight;
+    private float lastEyeSquintLeft, lastEyeSquintRight, lastCheekPuff;
+    private float lastFaceSmoothing = 0.40f;
+    private android.content.BroadcastReceiver touchGazeReceiver;
 
     private native void nativeRun(Surface surface, String modelPath, int width, int height);
     private native void nativeStop();
@@ -207,6 +224,19 @@ public final class OverlayService extends Service {
         };
         registerComponentCallbacks(orientationCallbacks);
         createNotificationChannel();
+        touchGazeReceiver = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (!ACTION_TOUCH_GAZE.equals(intent.getAction())) return;
+                float x = intent.getFloatExtra("gaze_x", 0.0f);
+                float y = intent.getFloatExtra("gaze_y", 0.0f);
+                synchronized (faceTrackingLock) {
+                    touchGazeX = Math.max(-1.0f, Math.min(1.0f, x));
+                    touchGazeY = Math.max(-1.0f, Math.min(1.0f, y));
+                    publishFaceTrackingLocked();
+                }
+            }
+        };
+        registerReceiver(touchGazeReceiver, new android.content.IntentFilter(ACTION_TOUCH_GAZE));
     }
 
     @Override
@@ -253,6 +283,12 @@ public final class OverlayService extends Service {
         } else if (ACTION_TOUCH.equals(action)) {
             touchThrough = intent.getBooleanExtra(EXTRA_ENABLED, false);
             updateTouchFlags();
+        } else if (ACTION_TOUCH_GAZE_ENABLED.equals(action)) {
+            synchronized (faceTrackingLock) {
+                touchGazeEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
+                publishFaceTrackingLocked();
+            }
+            VtuberLog.i("TouchGaze", "Touch-follow gaze enabled=" + touchGazeEnabled);
         } else if (ACTION_MODEL.equals(action)) {
             if (!nativeLoaded) {
                 VtuberLog.e("OverlayService", "Model selection ignored: native engine did not load", null);
@@ -951,10 +987,8 @@ public final class OverlayService extends Service {
                 || result.faceBlendshapes().isEmpty()
                 || result.faceBlendshapes().get().isEmpty()) {
             if (lastFaceTimestamp == 0L || now - lastFaceTimestamp > 850L) {
-                if (nativeLoaded) {
-                    nativeSetFaceTracking(false, 0, 0, 0, 1, 1,
-                            0, 0, 0, 0, 0, 0, 0, 0, 0, AppSettings.smoothing(this));
-                }
+                updateNativeFaceTracking(false, 0, 0, 0, 1, 1,
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, AppSettings.smoothing(this));
                 String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
                 if ("lost".equals(profile)
                         && AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true)
@@ -1068,12 +1102,10 @@ public final class OverlayService extends Service {
                         + expressionScore(blend, "cheekSquintRight")) * 0.5f)
                 * expressionGain, 0.0f, 1.0f);
 
-        if (nativeLoaded) {
-            nativeSetFaceTracking(true, yaw, pitch, roll,
-                    leftEyeOpen, rightEyeOpen, gazeX, gazeY, mouthOpen,
-                    mouthForm, browLeft, browRight, squintLeft, squintRight,
-                    cheekPuff, AppSettings.smoothing(this));
-        }
+        updateNativeFaceTracking(true, yaw, pitch, roll,
+                leftEyeOpen, rightEyeOpen, gazeX, gazeY, mouthOpen,
+                mouthForm, browLeft, browRight, squintLeft, squintRight,
+                cheekPuff, AppSettings.smoothing(this));
 
         if (now - lastFaceDiagnosticsTimestamp >= 1500L) {
             lastFaceDiagnosticsTimestamp = now;
@@ -1223,10 +1255,8 @@ public final class OverlayService extends Service {
         faceThread = null;
         faceHandler = null;
 
-        if (nativeLoaded) {
-            nativeSetFaceTracking(false, 0, 0, 0, 1, 1,
-                    0, 0, 0, 0, 0, 0, 0, 0, 0, AppSettings.smoothing(this));
-        }
+        updateNativeFaceTracking(false, 0, 0, 0, 1, 1,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, AppSettings.smoothing(this));
         // Pose/expression state is reset by the next inference worker after
         // this worker has been joined; do not race an in-flight result here.
         return new CameraStop(oldCameraThread, oldFaceThread, oldFaceHandler);
@@ -1306,6 +1336,45 @@ public final class OverlayService extends Service {
         stopCameraCapture();
     }
 
+    private void updateNativeFaceTracking(boolean enabled, float yaw, float pitch, float roll,
+                                          float leftEyeOpen, float rightEyeOpen,
+                                          float gazeX, float gazeY, float mouthOpen,
+                                          float mouthForm, float browLeft, float browRight,
+                                          float eyeSquintLeft, float eyeSquintRight,
+                                          float cheekPuff, float smoothing) {
+        synchronized (faceTrackingLock) {
+            lastFaceTrackingEnabled = enabled;
+            lastYaw = yaw;
+            lastPitch = pitch;
+            lastRoll = roll;
+            lastLeftEyeOpen = leftEyeOpen;
+            lastRightEyeOpen = rightEyeOpen;
+            lastFaceGazeX = gazeX;
+            lastFaceGazeY = gazeY;
+            lastMouthOpen = mouthOpen;
+            lastMouthForm = mouthForm;
+            lastBrowLeft = browLeft;
+            lastBrowRight = browRight;
+            lastEyeSquintLeft = eyeSquintLeft;
+            lastEyeSquintRight = eyeSquintRight;
+            lastCheekPuff = cheekPuff;
+            lastFaceSmoothing = smoothing;
+            publishFaceTrackingLocked();
+        }
+    }
+
+    /** Must be called while holding faceTrackingLock. */
+    private void publishFaceTrackingLocked() {
+        if (!nativeLoaded) return;
+        boolean enabled = lastFaceTrackingEnabled || touchGazeEnabled;
+        float gazeX = touchGazeEnabled ? touchGazeX : lastFaceGazeX;
+        float gazeY = touchGazeEnabled ? touchGazeY : lastFaceGazeY;
+        nativeSetFaceTracking(enabled, lastYaw, lastPitch, lastRoll,
+                lastLeftEyeOpen, lastRightEyeOpen, gazeX, gazeY, lastMouthOpen,
+                lastMouthForm, lastBrowLeft, lastBrowRight,
+                lastEyeSquintLeft, lastEyeSquintRight, lastCheekPuff, lastFaceSmoothing);
+    }
+
     private Notification buildNotification() {
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -1355,6 +1424,10 @@ public final class OverlayService extends Service {
         if (orientationCallbacks != null) {
             try { unregisterComponentCallbacks(orientationCallbacks); } catch (RuntimeException ignored) { }
             orientationCallbacks = null;
+        }
+        if (touchGazeReceiver != null) {
+            try { unregisterReceiver(touchGazeReceiver); } catch (RuntimeException ignored) { }
+            touchGazeReceiver = null;
         }
         stopMedia();
         removeOverlay();
