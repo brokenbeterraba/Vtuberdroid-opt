@@ -145,6 +145,7 @@ struct LoadedAvatar {
     body_parameter_indices: [Option<usize>; 3],
     body_spring: [f32; 3],
     body_velocity: [f32; 3],
+    model_physics_loaded: bool,
 }
 
 struct Engine {
@@ -302,6 +303,7 @@ impl Engine {
             .ok_or_else(|| "model path has no parent directory".to_string())?;
 
         let mut runtime = loaded.runtime().clone();
+        let mut model_physics_loaded = false;
         if let Some(physics_file) = runtime.model().physics() {
             let physics_path = model_dir.join(physics_file);
             match fs::read_to_string(&physics_path)
@@ -310,6 +312,7 @@ impl Engine {
                     .map_err(|error| format!("invalid physics3.json: {error}"))) {
                 Ok(physics) => {
                     runtime.set_physics(physics);
+                    model_physics_loaded = true;
                     info!("[engine] Cubism physics loaded: {}", physics_path.display());
                 }
                 Err(error) => warn!("[engine] Cubism physics disabled: {error}"),
@@ -407,6 +410,7 @@ impl Engine {
             body_parameter_indices,
             body_spring: [0.0; 3],
             body_velocity: [0.0; 3],
+            model_physics_loaded,
         })
     }
 
@@ -517,6 +521,7 @@ impl Engine {
         } else {
             [0.0, 0.0, 0.0]
         };
+        if !self.avatar.model_physics_loaded {
         for axis in 0..3 {
             let acceleration = (body_targets[axis] - self.avatar.body_spring[axis]) * 30.0
                 - self.avatar.body_velocity[axis] * 9.0;
@@ -528,6 +533,7 @@ impl Engine {
                 self.avatar.runtime.set_parameter_by_index(
                     parameter_index, self.avatar.body_spring[axis]);
             }
+        }
         }
 
         self.avatar.runtime.update_meshes()
