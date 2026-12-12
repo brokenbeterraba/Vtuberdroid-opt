@@ -10,10 +10,13 @@ Last updated: 2026-12-12
 - Rust engine uses Mocari 0.4.3 (MIT, pinned in engine/Cargo.toml) for Cubism-compatible model parsing, meshes, motions, expressions, pose and Physics3 evaluation.
 - Mocari's wgpu renderer is used with the **GL backend only** on Android. The engine explicitly requests `wgpu::Backends::GL`; it does not request or initialize Vulkan. On Android this backend uses OpenGL ES through the platform EGL implementation.
 - wgpu surface is configured with the available alpha mode; each frame is cleared to transparent before the Live2D renderer draws the model.
-- Model textures are decoded through a serial, memory-limited AssetSource. PNG input side is capped at 4096 px, downsampled to a maximum side of 1024 px, and total decoded RGBA textures are capped at 32 MiB.
+- Model textures are decoded through a serial, memory-limited AssetSource. PNG input side is capped at 4096 px; output side and decoded RGBA memory budget are configurable in Advanced Settings (defaults: 512 px and 24 MiB).
 - Animation update uses Mocari ModelAnimator: idle/first available motion, expressions, eye blink, breath, model physics and an audio-fed LipSync controller.
 - AudioRecord: 16 kHz, mono, PCM 16-bit; normalized RMS level is sent to LipSync.
-- Camera2: front camera, YUV_420_888 stream closest to 320x240, ImageReader maxImages=2, acquireLatestImage(), immediate close, target FPS capped at 15 where available.
+- Camera2: front/back selection, configurable YUV_420_888 resolution and target FPS, ImageReader maxImages=2, acquireLatestImage(). Actual resolution/FPS are chosen from device-advertised capabilities.
+- ML Kit Face Detection: FAST mode, landmarks + contours + eye classification, one detection task in flight, image closed on task completion. Head Euler angles are baseline-relative; eye-open probabilities and upper/lower lip contour gap drive Cubism parameters.
+- Face parameters cross JNI as seven scalar floats only. Rust applies them on the render thread, with configurable exponential smoothing, so camera image buffers never enter the GPU renderer.
+- Recalibration profiles: fixed, every 2/5/10 seconds, or after face loss. The checkbox controls recentering after face loss. Advanced sliders adjust head, blink and mouth sensitivity.
 - The model library scans only model3 JSON entry points; referenced textures/motions/physics remain sidecar assets.
 
 ## Native engine loading / SONAME
@@ -64,7 +67,7 @@ A model3 JSON file is the library entry point. Mocari resolves the referenced MO
 
 ## Known gaps
 
-- Camera capture still discards latest YUV frames; facial landmark tracking is not wired to head/eye parameters.
+- Touch-to-look is intentionally not part of this change; it will be a separate optional input mode so it cannot fight FaceTrack.
 - Live expression selection and tap hit-area motions are not exposed in the UI.
 - LipSync uses RMS level and depends on the model exposing compatible mouth parameters.
 - Only arm64-v8a is packaged. No Vulkan fallback is included by design.
@@ -74,7 +77,7 @@ A model3 JSON file is the library entry point. Mocari resolves the referenced MO
 
 - Mocari is MIT-licensed and pinned by git revision in engine/Cargo.toml.
 - wgpu 30, raw-window-handle 0.6, pollster 0.4, image 0.25, log and android_logger are Rust dependencies.
-- Android Camera2, AudioRecord, SurfaceView, WindowManager and native widgets are Android framework APIs.
+- Android Camera2, AudioRecord, SurfaceView, WindowManager and native widgets are Android framework APIs. ML Kit Face Detection is included via `com.google.mlkit:face-detection`.
 - VTube Studio is not copied or linked; the official Cubism Core binary is not included.
 
 ## Removal rule
