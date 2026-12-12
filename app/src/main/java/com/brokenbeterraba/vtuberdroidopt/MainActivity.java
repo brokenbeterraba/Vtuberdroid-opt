@@ -47,6 +47,7 @@ public final class MainActivity extends Activity {
     private Switch touchGazeSwitch;
     private String selectedModelPath;
     private android.content.BroadcastReceiver cameraStatusReceiver;
+    private android.content.BroadcastReceiver shutdownReceiver;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -264,6 +265,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (shutdownReceiver != null) {
+            try { unregisterReceiver(shutdownReceiver); } catch (RuntimeException ignored) { }
+            shutdownReceiver = null;
+        }
         if (cameraStatusReceiver != null) {
             try { unregisterReceiver(cameraStatusReceiver); } catch (RuntimeException ignored) { }
             cameraStatusReceiver = null;
@@ -411,12 +416,25 @@ public final class MainActivity extends Activity {
 
     private void exitApplication() {
         VtuberLog.i("MainActivity", "User requested full application shutdown");
+        shutdownReceiver = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(android.content.Context context, Intent intent) {
+                if (shutdownReceiver != null) {
+                    try { unregisterReceiver(shutdownReceiver); } catch (RuntimeException ignored) { }
+                    shutdownReceiver = null;
+                }
+                finishAffinity();
+                android.os.Process.killProcess(android.os.Process.myPid());
+            }
+        };
+        IntentFilter filter = new IntentFilter("com.brokenbeterraba.vtuberdroidopt.SHUTDOWN_COMPLETE");
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(shutdownReceiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(shutdownReceiver, filter);
+        }
         Intent exit = new Intent(this, OverlayService.class);
         exit.setAction(OverlayService.ACTION_EXIT);
         startServiceCompat(exit);
-        finishAffinity();
-        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
-                () -> android.os.Process.killProcess(android.os.Process.myPid()), 900L);
     }
 
     private void startOverlay() {
