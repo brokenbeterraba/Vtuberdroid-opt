@@ -28,9 +28,17 @@ static PANIC_HOOK: Once = Once::new();
 static SURFACE_WIDTH: AtomicU32 = AtomicU32::new(220);
 static SURFACE_HEIGHT: AtomicU32 = AtomicU32::new(260);
 static LIP_SYNC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_YAW_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_PITCH_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_ROLL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_LEFT_EYE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static FACE_RIGHT_EYE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static FACE_MOUTH_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_SMOOTHING_BITS: AtomicU32 = AtomicU32::new(0.65f32.to_bits());
+static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(512);
+static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(24);
 
 const TARGET_FPS: u64 = 24;
-const MAX_TEXTURE_SIDE: u32 = 1024;
 const MAX_SOURCE_TEXTURE_SIDE: u32 = 4096;
 const MAX_TOTAL_TEXTURE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_FRAME_DELTA: f32 = 0.1;
@@ -38,13 +46,17 @@ const MAX_FRAME_DELTA: f32 = 0.1;
 struct MobileAssets {
     decode_lock: Mutex<()>,
     decoded_budget: Mutex<u64>,
+    max_texture_side: u32,
+    decoded_budget_limit: u64,
 }
 
 impl MobileAssets {
-    fn new() -> Self {
+    fn new(max_texture_side: u32, memory_budget_mb: u32) -> Self {
         Self {
             decode_lock: Mutex::new(()),
             decoded_budget: Mutex::new(0),
+            max_texture_side: max_texture_side.clamp(128, 2048),
+            decoded_budget_limit: u64::from(memory_budget_mb.clamp(8, 64)) * 1024 * 1024,
         }
     }
 
@@ -65,12 +77,12 @@ impl MobileAssets {
             .map_err(|_| io::Error::other("texture decode lock poisoned"))?;
 
         let largest = width.max(height);
-        let output = if largest > MAX_TEXTURE_SIDE {
+        let output = if largest > self.max_texture_side {
             let image = image::load_from_memory_with_format(&bytes, ImageFormat::Png)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
             let resized = image.resize(
-                MAX_TEXTURE_SIDE,
-                MAX_TEXTURE_SIDE,
+                self.max_texture_side,
+                self.max_texture_side,
                 FilterType::Triangle,
             );
             let mut output = Cursor::new(Vec::new());
@@ -90,10 +102,10 @@ impl MobileAssets {
         let mut budget = self.decoded_budget.lock()
             .map_err(|_| io::Error::other("texture budget lock poisoned"))?;
         *budget = budget.saturating_add(decoded_bytes);
-        if *budget > MAX_TOTAL_TEXTURE_BYTES {
+        if *budget > self.decoded_budget_limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("model textures exceed {} MiB decoded budget", MAX_TOTAL_TEXTURE_BYTES / (1024 * 1024)),
+                format!("model textures exceed {} MiB decoded budget", self.decoded_budget_limit / (1024 * 1024)),
             ));
         }
 
@@ -129,6 +141,7 @@ struct Engine {
     config: wgpu::SurfaceConfiguration,
     avatar: LoadedAvatar,
     last_frame: Instant,
+    smoothed_face: [f32; 6],
 }
 
 impl Engine {
@@ -250,6 +263,7 @@ impl Engine {
             config,
             avatar,
             last_frame: Instant::now(),
+            smoothed_face: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
         })
     }
 
@@ -262,7 +276,10 @@ impl Engine {
         height: u32,
         model_path: &Path,
     ) -> Result<LoadedAvatar, String> {
-        let source = MobileAssets::new();
+        let source = MobileAssets::new(
+            TEXTURE_SIDE.load(Ordering::Relaxed),
+            TEXTURE_BUDGET_MB.load(Ordering::Relaxed),
+        );
         let loaded = load_model_runtime_from_source(model_path, &source)
             .map_err(|e| format!("model load failed: {e}"))?;
         let model_dir = loaded.model_dir().map(Path::to_path_buf)
@@ -361,6 +378,40 @@ impl Engine {
         }
         self.avatar.animator.update(&mut self.avatar.runtime, delta)
             .ok_or_else(|| "model update failed".to_string())?;
+
+        // FaceTrack values are normalized on the Android side. Smooth them here
+        // on the render thread and apply directly to standard Cubism parameters.
+        let targets = [
+            f32::from_bits(FACE_YAW_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(FACE_PITCH_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(FACE_ROLL_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(FACE_LEFT_EYE_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(FACE_RIGHT_EYE_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(FACE_MOUTH_BITS.load(Ordering::Relaxed)),
+        ];
+        let smoothing = f32::from_bits(FACE_SMOOTHING_BITS.load(Ordering::Relaxed))
+            .clamp(0.0, 0.95);
+        let alpha = (1.0 - smoothing).clamp(0.02, 1.0);
+        for (current, target) in self.smoothed_face.iter_mut().zip(targets) {
+            if target.is_finite() {
+                *current += (target.clamp(-60.0, 60.0) - *current) * alpha;
+            }
+        }
+        let yaw = self.smoothed_face[0] * 0.5;
+        let pitch = self.smoothed_face[1] * -0.5;
+        let roll = self.smoothed_face[2] * -0.5;
+        self.avatar.runtime.set_parameter("ParamAngleX", yaw);
+        self.avatar.runtime.set_parameter("ParamAngleY", pitch);
+        self.avatar.runtime.set_parameter("ParamAngleZ", roll);
+        self.avatar.runtime.set_parameter("ParamEyeBallX", (yaw / 30.0).clamp(-1.0, 1.0));
+        self.avatar.runtime.set_parameter("ParamEyeBallY", (pitch / 30.0).clamp(-1.0, 1.0));
+        self.avatar.runtime.set_parameter("ParamEyeLOpen", self.smoothed_face[3].clamp(0.0, 1.0));
+        self.avatar.runtime.set_parameter("ParamEyeROpen", self.smoothed_face[4].clamp(0.0, 1.0));
+        let face_mouth = self.smoothed_face[5].clamp(0.0, 1.0);
+        let mic_mouth = f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed));
+        self.avatar.runtime.set_parameter("ParamMouthOpenY", face_mouth.max(mic_mouth));
+        self.avatar.runtime.update_meshes()
+            .ok_or_else(|| "face tracking mesh update failed".to_string())?;
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
@@ -547,4 +598,25 @@ pub extern "C" fn vtuber_engine_set_lip_sync(level: f32) {
     if level.is_finite() {
         LIP_SYNC_LEVEL_BITS.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_face_tracking(
+    yaw: f32, pitch: f32, roll: f32,
+    left_eye_open: f32, right_eye_open: f32, mouth_open: f32,
+    smoothing: f32,
+) {
+    if yaw.is_finite() { FACE_YAW_BITS.store(yaw.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
+    if pitch.is_finite() { FACE_PITCH_BITS.store(pitch.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
+    if roll.is_finite() { FACE_ROLL_BITS.store(roll.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
+    if left_eye_open.is_finite() { FACE_LEFT_EYE_BITS.store(left_eye_open.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+    if right_eye_open.is_finite() { FACE_RIGHT_EYE_BITS.store(right_eye_open.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+    if mouth_open.is_finite() { FACE_MOUTH_BITS.store(mouth_open.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+    if smoothing.is_finite() { FACE_SMOOTHING_BITS.store(smoothing.clamp(0.0, 0.95).to_bits(), Ordering::Relaxed); }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_texture_config(max_texture_side: u32, memory_budget_mb: u32) {
+    TEXTURE_SIDE.store(max_texture_side.clamp(128, 2048), Ordering::Relaxed);
+    TEXTURE_BUDGET_MB.store(memory_budget_mb.clamp(8, 64), Ordering::Relaxed);
 }
