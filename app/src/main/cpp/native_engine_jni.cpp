@@ -20,6 +20,7 @@ Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeRun(
         return;
     }
 
+    __android_log_print(ANDROID_LOG_INFO, "VtuberDroid", "JNI nativeRun entered");
     ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
     if (window == nullptr) {
         __android_log_print(ANDROID_LOG_ERROR, "VtuberDroid", "ANativeWindow_fromSurface failed");
@@ -27,15 +28,23 @@ Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeRun(
     }
 
     const char* path = env->GetStringUTFChars(model_path, nullptr);
-    if (path == nullptr) {
+    if (path == nullptr || env->ExceptionCheck()) {
+        __android_log_print(ANDROID_LOG_ERROR, "VtuberDroid", "GetStringUTFChars failed");
         ANativeWindow_release(window);
         return;
     }
+
+    const auto surface_width = ANativeWindow_getWidth(window);
+    const auto surface_height = ANativeWindow_getHeight(window);
+    __android_log_print(ANDROID_LOG_INFO, "VtuberDroid",
+        "Native window: %dx%d; engine request: %dx%d; model=%s",
+        surface_width, surface_height, width, height, path);
 
     vtuber_engine_run(window, path,
                       static_cast<std::uint32_t>(width > 0 ? width : 1),
                       static_cast<std::uint32_t>(height > 0 ? height : 1));
 
+    __android_log_print(ANDROID_LOG_INFO, "VtuberDroid", "Rust engine returned");
     env->ReleaseStringUTFChars(model_path, path);
     ANativeWindow_release(window);
 }
@@ -43,6 +52,7 @@ Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeRun(
 extern "C" JNIEXPORT void JNICALL
 Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeStop(
     JNIEnv* /* env */, jobject /* thiz */) {
+    __android_log_print(ANDROID_LOG_INFO, "VtuberDroid", "JNI nativeStop");
     vtuber_engine_stop();
 }
 
