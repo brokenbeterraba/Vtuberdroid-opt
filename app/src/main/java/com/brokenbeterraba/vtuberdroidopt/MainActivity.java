@@ -110,6 +110,17 @@ public final class MainActivity extends Activity {
         });
         root.addView(cameraSwitch);
 
+        Button restartCamera = button("Reiniciar câmera agora");
+        restartCamera.setOnClickListener(v -> {
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+                return;
+            }
+            sendBoolean(OverlayService.ACTION_CAMERA, true);
+            if (status != null) status.setText("Câmera: REINICIANDO\\nEncerrando a sessão anterior e abrindo uma nova…");
+        });
+        root.addView(restartCamera);
+
         micSwitch = new Switch(this);
         micSwitch.setText("Microfone (lip sync por volume)");
         micSwitch.setTextColor(Color.BLACK);
