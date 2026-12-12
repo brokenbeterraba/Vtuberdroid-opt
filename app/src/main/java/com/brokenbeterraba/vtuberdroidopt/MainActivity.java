@@ -86,7 +86,7 @@ public final class MainActivity extends Activity {
         root.addView(stop);
 
         cameraSwitch = new Switch(this);
-        cameraSwitch.setText("Câmera frontal (captura econômica)");
+        cameraSwitch.setText("Ativar FaceTrack (câmera configurada em Avançadas)");
         cameraSwitch.setTextColor(Color.BLACK);
         cameraSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (checked && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
