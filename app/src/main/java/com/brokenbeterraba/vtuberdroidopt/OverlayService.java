@@ -73,7 +73,7 @@ public final class OverlayService extends Service {
     private native void nativeStop();
     private native void nativeResize(int width, int height);
     private native void nativeSetLipSync(float level);
-    private native void nativeSetFaceTracking(float yaw, float pitch, float roll,
+    private native void nativeSetFaceTracking(boolean enabled, float yaw, float pitch, float roll,
                                               float leftEyeOpen, float rightEyeOpen,
                                               float mouthOpen, float smoothing);
     private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb, int renderFps);
@@ -703,7 +703,7 @@ public final class OverlayService extends Service {
                 faceBaselineReady = false;
             }
             if (nativeLoaded) {
-                nativeSetFaceTracking(0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f,
+                nativeSetFaceTracking(false, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f,
                         AppSettings.smoothing(this));
             }
             return;
@@ -736,7 +736,7 @@ public final class OverlayService extends Service {
         rightEye = clamp(1.0f - (1.0f - rightEye) * blinkGain, 0.0f, 1.0f);
         mouth = clamp(mouth * mouthGain, 0.0f, 1.0f);
         float headGain = AppSettings.headSensitivity(this);
-        nativeSetFaceTracking(clamp(yaw * headGain, -60.0f, 60.0f),
+        nativeSetFaceTracking(true, clamp(yaw * headGain, -60.0f, 60.0f),
                 clamp(pitch * headGain, -60.0f, 60.0f),
                 clamp(roll * headGain, -60.0f, 60.0f),
                 leftEye, rightEye, mouth, AppSettings.smoothing(this));
