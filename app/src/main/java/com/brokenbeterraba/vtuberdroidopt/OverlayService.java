@@ -7,6 +7,8 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
+import android.content.ComponentName;
+import android.content.ServiceConnection;
 import android.content.ComponentCallbacks;
 import android.content.res.Configuration;
 import android.content.Intent;
@@ -29,6 +31,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
+import rikka.shizuku.Shizuku;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Range;
@@ -64,6 +67,11 @@ public final class OverlayService extends Service {
     static final String ACTION_TOUCH = "vtuberdroid.TOUCH";
     static final String ACTION_TOUCH_GAZE = "com.brokenbeterraba.vtuberdroidopt.TOUCH_GAZE";
     static final String ACTION_TOUCH_GAZE_ENABLED = "vtuberdroid.TOUCH_GAZE_ENABLED";
+    static final String ACTION_TOUCH_CAPTURE_START = "vtuberdroid.TOUCH_CAPTURE_START";
+    static final String ACTION_TOUCH_CAPTURE_STOP = "vtuberdroid.TOUCH_CAPTURE_STOP";
+    static final String ACTION_TOUCH_CAPTURE_ROTATION = "vtuberdroid.TOUCH_CAPTURE_ROTATION";
+    static final String ACTION_CALIBRATE = "vtuberdroid.CALIBRATE";
+    static final String ACTION_EXIT = "vtuberdroid.EXIT";
     static final String ACTION_MODEL = "vtuberdroid.MODEL";
     static final String ACTION_CAMERA = "vtuberdroid.CAMERA";
     static final String ACTION_MIC = "vtuberdroid.MIC";
@@ -95,6 +103,42 @@ public final class OverlayService extends Service {
     private float lastEyeSquintLeft, lastEyeSquintRight, lastCheekPuff;
     private float lastFaceSmoothing = 0.40f;
     private android.content.BroadcastReceiver touchGazeReceiver;
+    private volatile boolean touchCaptureRequested;
+    private volatile boolean touchServiceBindRequested;
+    private volatile ITouchDebugService touchInputService;
+    private final Shizuku.UserServiceArgs touchUserServiceArgs =
+            new Shizuku.UserServiceArgs(new ComponentName(
+                    BuildConfig.APPLICATION_ID, TouchInputUserService.class.getName()))
+                    .tag("VtuberDroidTouchInput")
+                    .daemon(false)
+                    .processNameSuffix("touchinput")
+                    .debuggable(BuildConfig.DEBUG)
+                    .version(BuildConfig.VERSION_CODE);
+    private final ITouchDebugCallback.Stub touchInputCallback = new ITouchDebugCallback.Stub() {
+        @Override public void onTouch(float gazeX, float gazeY, boolean fingerDown) {
+            synchronized (faceTrackingLock) {
+                touchGazeX = Math.max(-1.0f, Math.min(1.0f, gazeX));
+                touchGazeY = Math.max(-1.0f, Math.min(1.0f, gazeY));
+                publishFaceTrackingLocked();
+            }
+        }
+        @Override public void onStatus(String state, String detail) {
+            publishTouchStatus(state, detail);
+        }
+    };
+    private final ServiceConnection touchServiceConnection = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            touchInputService = ITouchDebugService.Stub.asInterface(binder);
+            touchServiceBindRequested = true;
+            publishTouchStatus("CONNECTED", "Leitor ADB conectado ao serviço persistente.");
+            if (touchCaptureRequested) startRemoteTouchCapture();
+        }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            touchInputService = null;
+            touchServiceBindRequested = false;
+            publishTouchStatus("DISCONNECTED", "O serviço ADB do Shizuku foi desconectado.");
+        }
+    };
 
     private native void nativeRun(Surface surface, String modelPath, int width, int height);
     private native void nativeStop();
@@ -142,6 +186,13 @@ public final class OverlayService extends Service {
     private volatile long lastFaceTimestamp;
     private volatile long lastCameraFrameTimestamp;
     private volatile long lastFaceResultTimestamp;
+    private volatile long lastInferenceCompletedTimestamp;
+    private volatile String faceLandmarkerInitError;
+    private volatile boolean cameraDesiredEnabled;
+    private volatile boolean cameraRestartPending;
+    private int cameraRecoveryAttempts;
+    private int poseCalibrationFrames;
+    private double poseCalibrationYaw, poseCalibrationPitch, poseCalibrationRoll;
     private final Handler cameraHealthHandler = new Handler(Looper.getMainLooper());
     private final Runnable cameraHealthCheck = new Runnable() {
         @Override public void run() {
@@ -149,13 +200,24 @@ public final class OverlayService extends Service {
             long now = SystemClock.elapsedRealtime();
             long frameAge = lastCameraFrameTimestamp == 0L ? Long.MAX_VALUE : now - lastCameraFrameTimestamp;
             long faceAge = lastFaceResultTimestamp == 0L ? Long.MAX_VALUE : now - lastFaceResultTimestamp;
-            if (frameAge > 4000L) {
+            long inferenceAge = lastInferenceCompletedTimestamp == 0L
+                    ? Long.MAX_VALUE : now - lastInferenceCompletedTimestamp;
+            if (faceLandmarkerInitError != null) {
+                publishCameraStatus("TRACKER_ERROR", "MediaPipe não inicializou: " + faceLandmarkerInitError);
+                scheduleCameraRecovery("Falha ao inicializar MediaPipe");
+            } else if (frameAge > 4000L) {
                 publishCameraStatus("STALLED", "Câmera aberta, mas sem quadros há "
-                        + (frameAge == Long.MAX_VALUE ? "mais de 4" : (frameAge / 1000)) + " s. Tente Reiniciar câmera.");
+                        + (frameAge == Long.MAX_VALUE ? "mais de 4" : (frameAge / 1000)) + " s.");
+                scheduleCameraRecovery("Fluxo de quadros da câmera parou");
+            } else if (inferenceAge > 8000L) {
+                publishCameraStatus("TRACKER_STALLED", "A câmera recebe quadros, mas o FaceLandmarker não conclui inferências.");
+                scheduleCameraRecovery("Inferência facial sem resposta");
             } else if (faceAge > 4000L) {
-                publishCameraStatus("NO_FACE", "Câmera recebendo imagem; rosto não detectado. Ajuste iluminação/enquadramento.");
+                publishCameraStatus("NO_FACE", "Inferência ativa; nenhum rosto reconhecido. Ajuste luz e enquadramento.");
+                cameraRecoveryAttempts = 0;
             } else {
-                publishCameraStatus("OK", "Câmera e rastreamento recebendo dados normalmente.");
+                publishCameraStatus("OK", "Câmera, inferência e rosto conectados normalmente.");
+                cameraRecoveryAttempts = 0;
             }
             cameraHealthHandler.postDelayed(this, 2000L);
         }
@@ -173,6 +235,8 @@ public final class OverlayService extends Service {
     private int lastCameraRotation;
 
     private static final int EXPRESSION_NEUTRAL_FRAMES = 18;
+    private static final int POSE_NEUTRAL_FRAMES = 18;
+    private static final int MAX_CAMERA_RECOVERY_ATTEMPTS = 2;
 
     private static final class CameraStop {
         final HandlerThread cameraThread;
@@ -224,6 +288,7 @@ public final class OverlayService extends Service {
         };
         registerComponentCallbacks(orientationCallbacks);
         createNotificationChannel();
+        cameraDesiredEnabled = AppSettings.bool(this, AppSettings.CAMERA_ENABLED, false);
         touchGazeEnabled = getSharedPreferences("vtuberdroid_touch", MODE_PRIVATE)
                 .getBoolean("gaze_enabled", false);
         touchGazeReceiver = new android.content.BroadcastReceiver() {
@@ -282,12 +347,34 @@ public final class OverlayService extends Service {
             ensureOverlay();
             if (modelChanged) restartRenderEngine();
             else startRenderEngineIfReady();
-        } else if (ACTION_STOP.equals(action)) {
+            if (cameraDesiredEnabled && cameraThread == null) startCameraCapture();
+            if (AppSettings.bool(this, AppSettings.MIC_ENABLED, false) && !micRunning) startMicrophone();
+        } else if (ACTION_STOP.equals(action) || ACTION_EXIT.equals(action)) {
+            touchCaptureRequested = false;
+            stopTouchCapture();
+            cameraDesiredEnabled = false;
+            AppSettings.prefs(this).edit()
+                    .putBoolean(AppSettings.CAMERA_ENABLED, false)
+                    .putBoolean(AppSettings.MIC_ENABLED, false).apply();
             stopMedia();
             removeOverlay();
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
+        } else if (ACTION_TOUCH_CAPTURE_START.equals(action)) {
+            startTouchCapture();
+        } else if (ACTION_TOUCH_CAPTURE_STOP.equals(action)) {
+            stopTouchCapture();
+        } else if (ACTION_TOUCH_CAPTURE_ROTATION.equals(action)) {
+            if (touchCaptureRequested && touchInputService != null) startRemoteTouchCapture();
+        } else if (ACTION_CALIBRATE.equals(action)) {
+            faceBaselineReady = false;
+            poseCalibrationFrames = 0;
+            poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
+            neutralBlendshapeBaseline.clear();
+            neutralCalibrationFrames = 0;
+            expressionBaselineReady = false;
+            publishCameraStatus("CALIBRATING", "Olhe para a câmera com expressão neutra por aproximadamente 1 segundo.");
         } else if (ACTION_SCALE.equals(action)) {
             scale = Math.max(0.5f, Math.min(2.0f,
                     intent.getFloatExtra(EXTRA_SCALE, 1.0f)));
@@ -310,23 +397,20 @@ public final class OverlayService extends Service {
             ensureOverlay();
             restartRenderEngine();
         } else if (ACTION_CAMERA.equals(action)) {
-            if (intent.getBooleanExtra(EXTRA_ENABLED, false)) {
-                // Always perform an orderly restart. This also recovers a stale
-                // Camera2 session after changing resolution or switching cameras.
-                stopCameraCapture();
-                startCameraCapture();
-            } else stopCameraCapture();
+            cameraDesiredEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
+            AppSettings.prefs(this).edit().putBoolean(AppSettings.CAMERA_ENABLED, cameraDesiredEnabled).apply();
+            if (cameraDesiredEnabled) requestCameraRestart("Reinício solicitado pelo usuário", true);
+            else stopCameraCapture();
         } else if (ACTION_MIC.equals(action)) {
-            if (intent.getBooleanExtra(EXTRA_ENABLED, false)) startMicrophone();
+            boolean enabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
+            AppSettings.prefs(this).edit().putBoolean(AppSettings.MIC_ENABLED, enabled).apply();
+            if (enabled) startMicrophone();
             else stopMicrophone();
         } else if (ACTION_CONFIG.equals(action)) {
             boolean wasCameraRunning = cameraThread != null || faceThread != null
                     || cameraDevice != null || cameraSession != null;
-            if (wasCameraRunning) {
-                // stopCameraCapture waits for both worker threads to finish before
-                // startCameraCapture creates a new Camera2/MediaPipe session.
-                stopCameraCapture();
-                startCameraCapture();
+            if (wasCameraRunning && cameraDesiredEnabled) {
+                requestCameraRestart("Configuração de câmera alterada", true);
             }
             if (nativeLoaded) {
                 int newTextureSide = AppSettings.textureSide(this);
@@ -648,6 +732,10 @@ public final class OverlayService extends Service {
         final long token = ++cameraGeneration;
         lastCameraFrameTimestamp = 0L;
         lastFaceResultTimestamp = 0L;
+        lastInferenceCompletedTimestamp = 0L;
+        faceLandmarkerInitError = null;
+        poseCalibrationFrames = 0;
+        poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
         cameraHealthHandler.removeCallbacks(cameraHealthCheck);
         publishCameraStatus("STARTING", "Abrindo câmera e inicializando o rastreador facial…");
         cameraHealthHandler.postDelayed(cameraHealthCheck, 4000L);
@@ -733,9 +821,9 @@ public final class OverlayService extends Service {
                                     .build())
                             .setRunningMode(RunningMode.VIDEO)
                             .setNumFaces(1)
-                            .setMinFaceDetectionConfidence(0.50f)
-                            .setMinFacePresenceConfidence(0.50f)
-                            .setMinTrackingConfidence(0.50f)
+                            .setMinFaceDetectionConfidence(AppSettings.faceDetectionConfidence(this))
+                            .setMinFacePresenceConfidence(AppSettings.facePresenceConfidence(this))
+                            .setMinTrackingConfidence(AppSettings.faceTrackingConfidence(this))
                             .setOutputFaceBlendshapes(true)
                             .setOutputFacialTransformationMatrixes(true)
                             .build();
@@ -774,6 +862,8 @@ public final class OverlayService extends Service {
                     if (created != null) {
                         try { created.close(); } catch (Throwable ignored) { }
                     }
+                    faceLandmarkerInitError = error.getClass().getSimpleName()
+                            + (error.getMessage() == null ? "" : ": " + error.getMessage());
                     VtuberLog.e("FaceTrack", "Could not initialize FaceLandmarker", error);
                 }
             });
@@ -841,6 +931,7 @@ public final class OverlayService extends Service {
                             }
                             lastFaceInferenceTimestamp = timestamp;
                             FaceLandmarkerResult result = detector.detectForVideo(mpImage, timestamp);
+                            lastInferenceCompletedTimestamp = SystemClock.elapsedRealtime();
                             handleFaceResults(result, token);
                         } catch (Throwable error) {
                             VtuberLog.e("FaceTrack", "MediaPipe inference failed", error);
@@ -1026,13 +1117,14 @@ public final class OverlayService extends Service {
                 ? result.facialTransformationMatrixes().get().get(0) : null;
         float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
         if (matrix != null && matrix.length >= 16) {
-            // MediaPipe's canonical face transform is a packed 4x4 matrix.
-            float r10 = matrix[1], r11 = matrix[5];
+            // MediaPipe returns a column-major 4x4 matrix. Image-plane roll
+            // is atan2(R10, R00); using R11 here coupled roll to pitch.
+            float r00 = matrix[0], r10 = matrix[1];
             float r12 = matrix[9], r02 = matrix[8], r22 = matrix[10];
             yaw = (float) Math.toDegrees(Math.atan2(r02, r22));
             pitch = (float) Math.toDegrees(Math.atan2(-r12,
                     Math.sqrt(r02 * r02 + r22 * r22)));
-            roll = (float) Math.toDegrees(Math.atan2(r10, r11));
+            roll = (float) Math.toDegrees(Math.atan2(r10, r00));
             if (!Float.isFinite(yaw) || !Float.isFinite(pitch) || !Float.isFinite(roll)) {
                 yaw = pitch = roll = 0.0f;
             }
@@ -1043,12 +1135,28 @@ public final class OverlayService extends Service {
                 : "10".equals(profile) ? 10000L : Long.MAX_VALUE;
         if (!faceBaselineReady || (interval != Long.MAX_VALUE
                 && now - lastRecenterTimestamp >= interval)) {
-            faceBaseYaw = yaw;
-            faceBasePitch = pitch;
-            faceBaseRoll = roll;
+            if (!faceBaselineReady) {
+                poseCalibrationYaw += yaw;
+                poseCalibrationPitch += pitch;
+                poseCalibrationRoll += roll;
+                poseCalibrationFrames++;
+                if (poseCalibrationFrames < POSE_NEUTRAL_FRAMES) {
+                    lastFaceTimestamp = now;
+                    lastFaceResultTimestamp = SystemClock.elapsedRealtime();
+                    return;
+                }
+                faceBaseYaw = (float) (poseCalibrationYaw / poseCalibrationFrames);
+                faceBasePitch = (float) (poseCalibrationPitch / poseCalibrationFrames);
+                faceBaseRoll = (float) (poseCalibrationRoll / poseCalibrationFrames);
+            } else {
+                faceBaseYaw = yaw;
+                faceBasePitch = pitch;
+                faceBaseRoll = roll;
+            }
             faceBaselineReady = true;
             lastRecenterTimestamp = now;
-            VtuberLog.i("FaceTrack", "Head reference recalibrated; profile=" + profile);
+            VtuberLog.i("FaceTrack", "Head reference calibrated from "
+                    + poseCalibrationFrames + " neutral frames; profile=" + profile);
         }
         lastFaceTimestamp = now;
         lastFaceResultTimestamp = SystemClock.elapsedRealtime();
@@ -1072,6 +1180,15 @@ public final class OverlayService extends Service {
         // made smiling close the eyes even when the user was not blinking.
         float leftEyeOpen = clamp(1.0f - blinkLeft * blinkGain, 0.0f, 1.0f);
         float rightEyeOpen = clamp(1.0f - blinkRight * blinkGain, 0.0f, 1.0f);
+        // Preserve independent winks when facing forward. When the head turns
+        // and one eyelid becomes occluded, borrow the more reliable open eye.
+        if (AppSettings.linkBlinkWhenTurned(this)) {
+            float linkStart = AppSettings.blinkLinkAngle(this);
+            float linkAmount = clamp((Math.abs(yaw) - linkStart) / 18.0f, 0.0f, 1.0f);
+            float visibleEyeOpen = Math.max(leftEyeOpen, rightEyeOpen);
+            leftEyeOpen += (visibleEyeOpen - leftEyeOpen) * linkAmount;
+            rightEyeOpen += (visibleEyeOpen - rightEyeOpen) * linkAmount;
+        }
 
         float lookLeft = score(blend, "eyeLookOutLeft") - score(blend, "eyeLookInLeft");
         float lookRight = score(blend, "eyeLookInRight") - score(blend, "eyeLookOutRight");
@@ -1321,6 +1438,8 @@ public final class OverlayService extends Service {
         neutralBlendshapeBaseline.clear();
         neutralCalibrationFrames = 0;
         expressionBaselineReady = false;
+        poseCalibrationFrames = 0;
+        poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
         VtuberLog.i("Camera", "Camera and face-inference workers have fully stopped");
     }
 
@@ -1441,6 +1560,8 @@ public final class OverlayService extends Service {
             try { unregisterReceiver(touchGazeReceiver); } catch (RuntimeException ignored) { }
             touchGazeReceiver = null;
         }
+        touchCaptureRequested = false;
+        stopTouchCapture();
         stopMedia();
         removeOverlay();
         super.onDestroy();
