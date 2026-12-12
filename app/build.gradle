@@ -8,8 +8,8 @@ android {
         applicationId 'com.brokenbeterraba.vtuberdroidopt'
         minSdk 24
         targetSdk 29
-        versionCode 4
-        versionName '0.4.0'
+        versionCode 5
+        versionName '0.5.0'
         ndk { abiFilters 'arm64-v8a' }
     }
 
@@ -37,5 +37,66 @@ android {
 }
 
 dependencies {
-    implementation 'com.google.mlkit:face-detection:16.1.7'
+    implementation 'com.google.mediapipe:tasks-vision:1.2.3'
+}
+
+
+// Fetch the pinned official MediaPipe Face Landmarker model at build time.
+// The checksum is verified so CI cannot silently package a truncated or changed file.
+def faceLandmarkerModel = file(projectDir.toString() + "/src/main/assets/face_landmarker.task")
+def faceLandmarkerModelUrl = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
+def faceLandmarkerModelSha256 = "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
+def isFaceLandmarkerModelValid = {
+    if (!faceLandmarkerModel.exists() || faceLandmarkerModel.length() != 3758596L) {
+        return false
+    }
+    def digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(faceLandmarkerModel.bytes)
+            .encodeHex()
+            .toString()
+    return digest == faceLandmarkerModelSha256
+}
+
+tasks.register("downloadFaceLandmarkerModel") {
+    outputs.file(faceLandmarkerModel)
+    outputs.upToDateWhen { isFaceLandmarkerModelValid() }
+    doLast {
+        if (!isFaceLandmarkerModelValid()) {
+            faceLandmarkerModel.parentFile.mkdirs()
+            def temporaryModel = file(faceLandmarkerModel.absolutePath + ".download")
+            temporaryModel.delete()
+            def connection = new URL(faceLandmarkerModelUrl).openConnection()
+            connection.connectTimeout = 20000
+            connection.readTimeout = 60000
+            connection.getInputStream().withCloseable { input ->
+                temporaryModel.withOutputStream { output -> output << input }
+            }
+            if (temporaryModel.length() != 3758596L) {
+                temporaryModel.delete()
+                throw new GradleException("Face Landmarker model size mismatch: expected 3758596 bytes")
+            }
+            def digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(temporaryModel.bytes)
+                    .encodeHex()
+                    .toString()
+            if (digest != faceLandmarkerModelSha256) {
+                temporaryModel.delete()
+                throw new GradleException("Face Landmarker model SHA-256 mismatch: " + digest)
+            }
+            if (faceLandmarkerModel.exists()) {
+                faceLandmarkerModel.delete()
+            }
+            if (!temporaryModel.renameTo(faceLandmarkerModel)) {
+                temporaryModel.withInputStream { input ->
+                    faceLandmarkerModel.withOutputStream { output -> output << input }
+                }
+                temporaryModel.delete()
+            }
+        }
+        logger.lifecycle("Verified MediaPipe Face Landmarker model (" + faceLandmarkerModel.length() + " bytes)")
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("downloadFaceLandmarkerModel")
 }
