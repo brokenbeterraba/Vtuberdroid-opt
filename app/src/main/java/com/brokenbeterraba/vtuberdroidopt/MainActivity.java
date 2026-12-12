@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
@@ -281,9 +282,6 @@ public final class MainActivity extends Activity {
     private void selectModel(File modelFile, String label) {
         selectedModelPath = modelFile.getAbsolutePath();
         status.setText("Selecionado: " + label + "\\nToque em Iniciar personagem flutuante.");
-        for (int i = 0; i < modelList.getChildCount(); i++) {
-            modelList.getChildAt(i).setAlpha(modelList.getChildAt(i) == modelList.getChildAt(i) ? 0.78f : 0.78f);
-        }
     }
 
     private void showModelMenu(View anchor, File modelFile, String label) {
