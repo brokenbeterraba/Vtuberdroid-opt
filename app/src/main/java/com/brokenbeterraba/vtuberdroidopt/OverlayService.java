@@ -613,6 +613,12 @@ public final class OverlayService extends Service {
                         return;
                     }
                     faceLandmarker = created;
+                    // This worker exclusively owns the new session's face state.
+                    // Reset all pose/expression calibration here, after the old
+                    // worker has fully stopped, so an in-flight old frame cannot
+                    // overwrite the new session's neutral reference.
+                    faceBaselineReady = false;
+                    faceBaseYaw = faceBasePitch = faceBaseRoll = 0.0f;
                     neutralBlendshapeBaseline.clear();
                     neutralCalibrationFrames = 0;
                     expressionBaselineReady = false;
@@ -1117,7 +1123,8 @@ public final class OverlayService extends Service {
             nativeSetFaceTracking(false, 0, 0, 0, 1, 1,
                     0, 0, 0, 0, 0, 0, 0, 0, 0, AppSettings.smoothing(this));
         }
-        faceBaselineReady = false;
+        // Pose/expression state is reset by the next inference worker after
+        // this worker has been joined; do not race an in-flight result here.
         return new CameraStop(oldCameraThread, oldFaceThread, oldFaceHandler);
     }
 
