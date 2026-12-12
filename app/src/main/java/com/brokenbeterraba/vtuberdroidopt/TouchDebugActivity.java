@@ -70,6 +70,9 @@ public final class TouchDebugActivity extends Activity {
             registerReceiver(statusReceiver, filter);
         }
         refreshConnectionStatus();
+        Intent query = new Intent(this, OverlayService.class);
+        query.setAction(OverlayService.ACTION_TOUCH_CAPTURE_STATUS);
+        startServiceCompat(query);
     }
 
     @Override
