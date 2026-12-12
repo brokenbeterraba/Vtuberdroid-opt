@@ -1,0 +1,416 @@
+package com.brokenbeterraba.vtuberdroidopt;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.PixelFormat;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.MediaRecorder;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+import android.util.Range;
+import android.util.Size;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+
+public final class OverlayService extends Service {
+    static final String ACTION_START = "vtuberdroid.START";
+    static final String ACTION_STOP = "vtuberdroid.STOP";
+    static final String ACTION_SCALE = "vtuberdroid.SCALE";
+    static final String ACTION_TOUCH = "vtuberdroid.TOUCH";
+    static final String ACTION_MODEL = "vtuberdroid.MODEL";
+    static final String ACTION_CAMERA = "vtuberdroid.CAMERA";
+    static final String ACTION_MIC = "vtuberdroid.MIC";
+    static final String EXTRA_MODEL = "model_path";
+    static final String EXTRA_SCALE = "scale";
+    static final String EXTRA_ENABLED = "enabled";
+
+    private static final String CHANNEL_ID = "vtuberdroid_overlay";
+    private static final int NOTIFICATION_ID = 4107;
+
+    private WindowManager windowManager;
+    private WindowManager.LayoutParams windowParams;
+    private AvatarOverlayView avatarView;
+    private boolean touchThrough;
+    private float scale = 1.0f;
+    private float dragX;
+    private float dragY;
+    private int originalX;
+    private int originalY;
+
+    private AudioRecord audioRecord;
+    private Thread audioThread;
+    private volatile boolean micRunning;
+
+    private HandlerThread cameraThread;
+    private Handler cameraHandler;
+    private CameraDevice cameraDevice;
+    private CameraCaptureSession cameraSession;
+    private ImageReader imageReader;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        createNotificationChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        startForeground(NOTIFICATION_ID, buildNotification());
+        if (intent == null || intent.getAction() == null) return START_NOT_STICKY;
+
+        String action = intent.getAction();
+        if (ACTION_START.equals(action)) {
+            ensureOverlay();
+            if (intent.hasExtra(EXTRA_MODEL)) setModel(intent.getStringExtra(EXTRA_MODEL));
+        } else if (ACTION_STOP.equals(action)) {
+            stopMedia();
+            removeOverlay();
+            stopForeground(true);
+            stopSelf();
+            return START_NOT_STICKY;
+        } else if (ACTION_SCALE.equals(action)) {
+            scale = intent.getFloatExtra(EXTRA_SCALE, 1.0f);
+            updateOverlaySize();
+        } else if (ACTION_TOUCH.equals(action)) {
+            touchThrough = intent.getBooleanExtra(EXTRA_ENABLED, false);
+            updateTouchFlags();
+        } else if (ACTION_MODEL.equals(action)) {
+            ensureOverlay();
+            setModel(intent.getStringExtra(EXTRA_MODEL));
+        } else if (ACTION_CAMERA.equals(action)) {
+            if (intent.getBooleanExtra(EXTRA_ENABLED, false)) startCameraCapture();
+            else stopCameraCapture();
+        } else if (ACTION_MIC.equals(action)) {
+            if (intent.getBooleanExtra(EXTRA_ENABLED, false)) startMicrophone();
+            else stopMicrophone();
+        }
+        return START_STICKY;
+    }
+
+    private void ensureOverlay() {
+        if (avatarView != null) return;
+        avatarView = new AvatarOverlayView(this);
+        int type = Build.VERSION.SDK_INT >= 26
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        int viewFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        if (touchThrough) viewFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+
+        windowParams = new WindowManager.LayoutParams(dp(220), dp(260), type, viewFlags,
+                PixelFormat.TRANSLUCENT);
+        windowParams.gravity = Gravity.TOP | Gravity.START;
+        windowParams.x = dp(24);
+        windowParams.y = dp(120);
+        avatarView.setScale(scale);
+        avatarView.setOnTouchListener(this::onOverlayTouch);
+        try {
+            windowManager.addView(avatarView, windowParams);
+        } catch (RuntimeException e) {
+            avatarView = null;
+            windowParams = null;
+            stopSelf();
+        }
+    }
+
+    private boolean onOverlayTouch(View view, MotionEvent event) {
+        if (touchThrough || windowParams == null) return false;
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                dragX = event.getRawX();
+                dragY = event.getRawY();
+                originalX = windowParams.x;
+                originalY = windowParams.y;
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                windowParams.x = originalX + (int) (event.getRawX() - dragX);
+                windowParams.y = originalY + (int) (event.getRawY() - dragY);
+                try { windowManager.updateViewLayout(avatarView, windowParams); }
+                catch (RuntimeException ignored) { }
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private void updateTouchFlags() {
+        if (avatarView == null || windowParams == null) return;
+        if (touchThrough) windowParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        else windowParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        try { windowManager.updateViewLayout(avatarView, windowParams); }
+        catch (RuntimeException ignored) { }
+    }
+
+    private void updateOverlaySize() {
+        if (avatarView == null || windowParams == null) return;
+        windowParams.width = Math.max(dp(120), (int) (dp(220) * scale));
+        windowParams.height = Math.max(dp(140), (int) (dp(260) * scale));
+        avatarView.setScale(scale);
+        try { windowManager.updateViewLayout(avatarView, windowParams); }
+        catch (RuntimeException ignored) { }
+    }
+
+    private void setModel(String path) {
+        if (avatarView != null) avatarView.setModelPath(path);
+    }
+
+    private void startMicrophone() {
+        if (micRunning || checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) return;
+        int min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT);
+        if (min <= 0) return;
+
+        int bufferBytes = Math.max(min, 2048);
+        AudioRecord recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufferBytes);
+        if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+            recorder.release();
+            return;
+        }
+        audioRecord = recorder;
+        micRunning = true;
+        try {
+            recorder.startRecording();
+        } catch (IllegalStateException e) {
+            micRunning = false;
+            recorder.release();
+            audioRecord = null;
+            return;
+        }
+
+        audioThread = new Thread(() -> {
+            short[] samples = new short[1024];
+            while (micRunning && !Thread.currentThread().isInterrupted()) {
+                int count;
+                try { count = recorder.read(samples, 0, samples.length); }
+                catch (IllegalStateException e) { break; }
+                if (count <= 0) continue;
+                double sum = 0.0;
+                for (int i = 0; i < count; i++) {
+                    double value = samples[i] / 32768.0;
+                    sum += value * value;
+                }
+                float rms = (float) Math.sqrt(sum / count);
+                float normalized = Math.max(0.0f, Math.min(1.0f, (rms - 0.008f) * 16.0f));
+                AvatarOverlayView view = avatarView;
+                if (view != null) view.post(() -> view.setVoiceLevel(normalized));
+            }
+        }, "vt-mic");
+        audioThread.setPriority(Thread.NORM_PRIORITY - 1);
+        audioThread.start();
+    }
+
+    private void stopMicrophone() {
+        micRunning = false;
+        AudioRecord recorder = audioRecord;
+        audioRecord = null;
+        if (recorder != null) {
+            try { recorder.stop(); } catch (RuntimeException ignored) { }
+            recorder.release();
+        }
+        Thread thread = audioThread;
+        audioThread = null;
+        if (thread != null) thread.interrupt();
+        if (avatarView != null) avatarView.setVoiceLevel(0.0f);
+    }
+
+    private void startCameraCapture() {
+        if (cameraDevice != null || cameraThread != null) return;
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
+        cameraThread = new HandlerThread("vt-camera");
+        cameraThread.start();
+        cameraHandler = new Handler(cameraThread.getLooper());
+        CameraManager manager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+        try {
+            String selectedId = null;
+            for (String id : manager.getCameraIdList()) {
+                CameraCharacteristics c = manager.getCameraCharacteristics(id);
+                Integer facing = c.get(CameraCharacteristics.LENS_FACING);
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                    selectedId = id;
+                    break;
+                }
+            }
+            if (selectedId == null) { stopCameraCapture(); return; }
+
+            CameraCharacteristics characteristics = manager.getCameraCharacteristics(selectedId);
+            android.hardware.camera2.params.StreamConfigurationMap map =
+                    characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            if (map == null) { stopCameraCapture(); return; }
+            Size[] sizes = map.getOutputSizes(android.graphics.ImageFormat.YUV_420_888);
+            if (sizes == null || sizes.length == 0) { stopCameraCapture(); return; }
+            Size chosen = Collections.min(Arrays.asList(sizes), Comparator.comparingLong(s ->
+                    Math.abs((long) s.getWidth() * s.getHeight() - 320L * 240L)));
+
+            imageReader = ImageReader.newInstance(chosen.getWidth(), chosen.getHeight(),
+                    android.graphics.ImageFormat.YUV_420_888, 2);
+            imageReader.setOnImageAvailableListener(reader -> {
+                Image image = reader.acquireLatestImage();
+                if (image != null) image.close(); // discard immediately; no queue or bitmap copy.
+            }, cameraHandler);
+
+            manager.openCamera(selectedId, new CameraDevice.StateCallback() {
+                @Override public void onOpened(CameraDevice camera) {
+                    cameraDevice = camera;
+                    try {
+                        camera.createCaptureSession(Collections.singletonList(imageReader.getSurface()),
+                                new CameraCaptureSession.StateCallback() {
+                                    @Override public void onConfigured(CameraCaptureSession session) {
+                                        cameraSession = session;
+                                        try {
+                                            CaptureRequest.Builder request =
+                                                    camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                                            request.addTarget(imageReader.getSurface());
+                                            request.set(CaptureRequest.CONTROL_MODE,
+                                                    CaptureRequest.CONTROL_MODE_AUTO);
+                                            request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                                                    chooseLowFps(characteristics));
+                                            session.setRepeatingRequest(request.build(), null, cameraHandler);
+                                        } catch (CameraAccessException | IllegalArgumentException ignored) {
+                                            stopCameraCapture();
+                                        }
+                                    }
+                                    @Override public void onConfigureFailed(CameraCaptureSession session) {
+                                        stopCameraCapture();
+                                    }
+                                }, cameraHandler);
+                    } catch (CameraAccessException | IllegalStateException e) {
+                        stopCameraCapture();
+                    }
+                }
+                @Override public void onDisconnected(CameraDevice camera) {
+                    camera.close();
+                    cameraDevice = null;
+                    stopCameraCapture();
+                }
+                @Override public void onError(CameraDevice camera, int error) {
+                    camera.close();
+                    cameraDevice = null;
+                    stopCameraCapture();
+                }
+            }, cameraHandler);
+        } catch (CameraAccessException | SecurityException e) {
+            stopCameraCapture();
+        }
+    }
+
+    private Range<Integer> chooseLowFps(CameraCharacteristics c) {
+        Range<Integer>[] ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        if (ranges == null || ranges.length == 0) return new Range<>(15, 15);
+        Range<Integer> best = ranges[0];
+        for (Range<Integer> range : ranges) {
+            if (range.getUpper() <= 15 && (best.getUpper() > 15 || range.getUpper() > best.getUpper())) {
+                best = range;
+            } else if (best.getUpper() > 15 && range.getUpper() < best.getUpper()) {
+                best = range;
+            }
+        }
+        return best;
+    }
+
+    private void stopCameraCapture() {
+        if (cameraSession != null) {
+            try { cameraSession.stopRepeating(); } catch (Exception ignored) { }
+            cameraSession.close();
+            cameraSession = null;
+        }
+        if (cameraDevice != null) {
+            cameraDevice.close();
+            cameraDevice = null;
+        }
+        if (imageReader != null) {
+            imageReader.close();
+            imageReader = null;
+        }
+        HandlerThread thread = cameraThread;
+        cameraThread = null;
+        cameraHandler = null;
+        if (thread != null) {
+            thread.quitSafely();
+            if (Looper.myLooper() != thread.getLooper()) {
+                try { thread.join(400); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+        }
+    }
+
+    private void stopMedia() {
+        stopMicrophone();
+        stopCameraCapture();
+    }
+
+    private Notification buildNotification() {
+        Intent open = new Intent(this, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pending = PendingIntent.getActivity(this, 0, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
+        return builder.setContentTitle("VtuberDroid Opt")
+                .setContentText("Overlay ativo")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setContentIntent(pending)
+                .setOngoing(true)
+                .build();
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID,
+                    "VtuberDroid overlay", NotificationManager.IMPORTANCE_LOW);
+            channel.setDescription("Mantém a sobreposição VTuber ativa.");
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            manager.createNotificationChannel(channel);
+        }
+    }
+
+    private int dp(float value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private void removeOverlay() {
+        if (avatarView != null) {
+            try { windowManager.removeView(avatarView); }
+            catch (RuntimeException ignored) { }
+            avatarView = null;
+        }
+        windowParams = null;
+    }
+
+    @Override
+    public void onDestroy() {
+        stopMedia();
+        removeOverlay();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) { return null; }
+}
