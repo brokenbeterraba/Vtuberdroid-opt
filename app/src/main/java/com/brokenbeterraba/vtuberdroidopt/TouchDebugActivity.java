@@ -1,98 +1,51 @@
 package com.brokenbeterraba.vtuberdroidopt;
 
 import android.app.Activity;
-import android.content.ComponentName;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
-import android.content.ServiceConnection;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.IBinder;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import rikka.shizuku.Shizuku;
 
 /**
- * Optional touch-coordinate bridge. The user starts Shizuku manually with
- * Wireless debugging; this Activity only requests Shizuku permission and
- * binds the helper running under ADB UID 2000.
+ * Configuration UI only. The long-running ADB reader is owned by OverlayService,
+ * never by this Activity, so leaving this screen does not interrupt touch gaze.
  */
 public final class TouchDebugActivity extends Activity {
     private static final int REQUEST_SHIZUKU_PERMISSION = 701;
     private static final String SHIZUKU_PACKAGE = "moe.shizuku.privileged.api";
-
     private TextView status;
-    private ITouchDebugService touchService;
-    private boolean bindRequested;
     private boolean startRequested;
+    private BroadcastReceiver statusReceiver;
 
     private final Shizuku.OnBinderReceivedListener binderReceivedListener =
-            () -> runOnUiThread(() -> setStatus("Shizuku conectado. Toque em iniciar captura ADB."));
+            () -> runOnUiThread(() -> setStatus("Shizuku conectado. Você já pode iniciar a captura."));
     private final Shizuku.OnBinderDeadListener binderDeadListener =
-            () -> runOnUiThread(() -> {
-                touchService = null;
-                bindRequested = false;
-                setStatus("A conexão com Shizuku foi perdida. Reinicie Shizuku e conecte novamente.");
-            });
+            () -> runOnUiThread(() -> setStatus(
+                    "A conexão com Shizuku foi perdida. Reinicie Shizuku para retomar o rastreamento."));
     private final Shizuku.OnRequestPermissionResultListener permissionResultListener =
             (requestCode, grantResult) -> {
                 if (requestCode != REQUEST_SHIZUKU_PERMISSION) return;
                 if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                    setStatus("Permissão ADB concedida. Conectando o leitor de toque…");
-                    bindAndStartCapture();
+                    setStatus("Permissão concedida. Enviando a captura ao serviço persistente…");
+                    sendCaptureStart();
                 } else {
-                    setStatus("Permissão do Shizuku negada. A captura continua desligada.");
+                    startRequested = false;
+                    setStatus("Permissão do Shizuku negada. A captura permanece desligada.");
                 }
             };
-
-    private final Shizuku.UserServiceArgs userServiceArgs =
-            new Shizuku.UserServiceArgs(new ComponentName(
-                    BuildConfig.APPLICATION_ID, TouchInputUserService.class.getName()))
-                    .tag("VtuberDroidTouchInput")
-                    .daemon(false)
-                    .processNameSuffix("touchinput")
-                    .debuggable(BuildConfig.DEBUG)
-                    .version(BuildConfig.VERSION_CODE);
-
-    private final ITouchDebugCallback.Stub touchCallback = new ITouchDebugCallback.Stub() {
-        @Override
-        public void onTouch(float gazeX, float gazeY, boolean fingerDown) {
-            Intent update = new Intent(OverlayService.ACTION_TOUCH_GAZE);
-            update.setPackage(getPackageName());
-            update.putExtra("gaze_x", gazeX);
-            update.putExtra("gaze_y", gazeY);
-            sendBroadcast(update);
-        }
-
-        @Override
-        public void onStatus(String state, String detail) {
-            runOnUiThread(() -> setStatus(state + "\n" + detail));
-        }
-    };
-
-    private final ServiceConnection serviceConnection = new ServiceConnection() {
-        @Override
-        public void onServiceConnected(ComponentName name, IBinder binder) {
-            touchService = ITouchDebugService.Stub.asInterface(binder);
-            bindRequested = true;
-            if (startRequested) startRemoteCapture();
-        }
-
-        @Override
-        public void onServiceDisconnected(ComponentName name) {
-            touchService = null;
-            bindRequested = false;
-            setStatus("O serviço de leitura ADB foi desconectado.");
-        }
-    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -101,20 +54,32 @@ public final class TouchDebugActivity extends Activity {
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener);
         Shizuku.addBinderDeadListener(binderDeadListener);
         Shizuku.addRequestPermissionResultListener(permissionResultListener);
+
+        statusReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                String state = intent.getStringExtra("state");
+                String detail = intent.getStringExtra("detail");
+                setStatus((state == null ? "ADB" : state) + "\n"
+                        + (detail == null ? "Sem detalhes" : detail));
+            }
+        };
+        IntentFilter filter = new IntentFilter("com.brokenbeterraba.vtuberdroidopt.TOUCH_STATUS");
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(statusReceiver, filter);
+        }
         refreshConnectionStatus();
     }
 
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if (startRequested && touchService != null) {
-            try {
-                int rotation = getWindowManager().getDefaultDisplay().getRotation();
-                setStatus("Orientação alterada. Atualizando a leitura de coordenadas…");
-                touchService.startCapture(touchCallback, rotation);
-            } catch (Exception error) {
-                setStatus("Falha ao atualizar a orientação da captura: " + error.getMessage());
-            }
+        if (startRequested) {
+            Intent update = new Intent(this, OverlayService.class);
+            update.setAction(OverlayService.ACTION_TOUCH_CAPTURE_ROTATION);
+            startServiceCompat(update);
+            setStatus("Orientação alterada. Atualizando a conversão das coordenadas…");
         }
     }
 
@@ -133,16 +98,13 @@ public final class TouchDebugActivity extends Activity {
         title.setTextColor(android.graphics.Color.rgb(38, 31, 46));
         root.addView(title);
 
-        addNote(root, "Recurso opcional. Ele não injeta toques: apenas lê as coordenadas do digitalizador usando getevent no processo ADB do Shizuku e envia a posição para o olhar Live2D. As coordenadas ficam somente em memória e não são gravadas em arquivo.");
-
+        addNote(root, "Recurso opcional. O leitor ADB é mantido pelo OverlayService, não por esta tela. Depois de iniciar, você pode voltar ao menu ou abrir outro aplicativo sem perder o rastreamento, desde que a sobreposição continue ativa.");
         if (Build.VERSION.SDK_INT >= 30) {
-            addNote(root, "Android 11 ou superior: ative Opções do desenvolvedor → Depuração sem fio. Abra Shizuku, faça o pareamento com o código mostrado pelo Android e toque em Iniciar. Depois volte aqui e inicie a captura.");
+            addNote(root, "Android 11 ou superior: ative Opções do desenvolvedor → Depuração sem fio. Abra Shizuku, faça o pareamento com o código mostrado pelo Android e retorne aqui.");
         } else {
-            addNote(root, "Android 10: esta versão não oferece o pareamento nativo de Depuração sem fio. Para iniciar Shizuku, use ADB por um computador/USB (ou outro método suportado pelo Shizuku). Depois volte aqui e inicie a captura.");
+            addNote(root, "Android 10: use ADB por computador/USB (ou outro método suportado pelo Shizuku) para iniciar o servidor. Depois retorne aqui.");
         }
-
-        addNote(root, "Antes de começar, ative “Olhar acompanha onde toco na tela” na tela principal e mantenha o personagem flutuante ativo. O acesso só começa quando você pressionar o botão abaixo.");
-        addNote(root, "Privacidade: enquanto a captura estiver ativa, posições de toque em outros aplicativos e teclados também podem ser observadas. Não digite senhas, PINs ou dados sensíveis durante a captura. As posições não são gravadas; pare a captura assim que terminar.");
+        addNote(root, "Privacidade: enquanto a captura estiver ativa, posições de toque em outros aplicativos e teclados também podem ser observadas. Não digite senhas, PINs ou dados sensíveis durante a captura. As coordenadas não são gravadas; use Parar captura para encerrar o leitor.");
 
         Button openShizuku = button("Abrir / instalar Shizuku");
         openShizuku.setOnClickListener(v -> openShizuku());
@@ -164,7 +126,7 @@ public final class TouchDebugActivity extends Activity {
         start.setOnClickListener(v -> requestCaptureStart());
         root.addView(start);
 
-        Button stop = button("Parar captura e desconectar");
+        Button stop = button("Parar captura ADB");
         stop.setOnClickListener(v -> stopCapture());
         root.addView(stop);
 
@@ -186,10 +148,8 @@ public final class TouchDebugActivity extends Activity {
                     : "Shizuku não está conectado. No Android 10, inicie-o via ADB com um computador/USB e tente novamente.");
             return;
         }
-
         try {
-            int serverVersion = Shizuku.getVersion();
-            if (serverVersion < 13) {
+            if (Shizuku.getVersion() < 13) {
                 setStatus("Atualize o Shizuku para a versão 13 ou superior para usar este leitor ADB.");
                 return;
             }
@@ -198,67 +158,26 @@ public final class TouchDebugActivity extends Activity {
                 Shizuku.requestPermission(REQUEST_SHIZUKU_PERMISSION);
                 return;
             }
-            bindAndStartCapture();
+            sendCaptureStart();
         } catch (RuntimeException error) {
             setStatus("Não foi possível consultar o Shizuku: " + error.getMessage());
         }
     }
 
-    private void bindAndStartCapture() {
-        if (!Shizuku.pingBinder()) {
-            setStatus("O Shizuku desconectou antes de iniciar a captura.");
-            return;
-        }
+    private void sendCaptureStart() {
         startRequested = true;
-        if (touchService != null) {
-            startRemoteCapture();
-            return;
-        }
-        if (bindRequested) {
-            setStatus("Conexão ADB já está sendo iniciada…");
-            return;
-        }
-        try {
-            setStatus("Iniciando o processo ADB que vai identificar a tela de toque…");
-            Shizuku.bindUserService(userServiceArgs, serviceConnection);
-            bindRequested = true;
-        } catch (RuntimeException error) {
-            bindRequested = false;
-            startRequested = false;
-            setStatus("Falha ao iniciar o serviço ADB do Shizuku: " + error.getMessage());
-        }
-    }
-
-    private void startRemoteCapture() {
-        if (touchService == null) {
-            setStatus("Aguardando o serviço ADB…");
-            return;
-        }
-        try {
-            int rotation = getWindowManager().getDefaultDisplay().getRotation();
-            touchService.startCapture(touchCallback, rotation);
-            setStatus("Pedido enviado. Procurando o digitalizador e aguardando eventos de toque…");
-        } catch (Exception error) {
-            startRequested = false;
-            setStatus("Não foi possível iniciar getevent: " + error.getMessage());
-        }
+        Intent start = new Intent(this, OverlayService.class);
+        start.setAction(OverlayService.ACTION_TOUCH_CAPTURE_START);
+        startServiceCompat(start);
+        setStatus("Pedido enviado ao serviço persistente. A captura continuará mesmo se você sair desta tela.");
     }
 
     private void stopCapture() {
         startRequested = false;
-        if (touchService != null) {
-            try { touchService.stopCapture(); } catch (Exception ignored) { }
-        }
-        if (bindRequested && Shizuku.pingBinder()) {
-            try {
-                Shizuku.unbindUserService(userServiceArgs, serviceConnection, true);
-            } catch (RuntimeException error) {
-                setStatus("Captura parada; não foi possível encerrar o processo ADB: " + error.getMessage());
-            }
-        }
-        touchService = null;
-        bindRequested = false;
-        setStatus("Captura desligada. Nenhuma coordenada está sendo lida.");
+        Intent stop = new Intent(this, OverlayService.class);
+        stop.setAction(OverlayService.ACTION_TOUCH_CAPTURE_STOP);
+        startServiceCompat(stop);
+        setStatus("Solicitando encerramento do leitor ADB…");
     }
 
     private void refreshConnectionStatus() {
@@ -274,12 +193,9 @@ public final class TouchDebugActivity extends Activity {
     private void openShizuku() {
         try {
             Intent launch = getPackageManager().getLaunchIntentForPackage(SHIZUKU_PACKAGE);
-            if (launch != null) {
-                startActivity(launch);
-            } else {
-                startActivity(new Intent(Intent.ACTION_VIEW,
-                        Uri.parse("https://shizuku.rikka.app/download/")));
-            }
+            if (launch != null) startActivity(launch);
+            else startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://shizuku.rikka.app/download/")));
         } catch (Exception error) {
             setStatus("Não foi possível abrir Shizuku: " + error.getMessage());
         }
@@ -305,21 +221,21 @@ public final class TouchDebugActivity extends Activity {
         if (status != null) status.setText(message);
     }
 
+    private void startServiceCompat(Intent intent) {
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
+        else startService(intent);
+    }
+
     @Override
     protected void onDestroy() {
-        startRequested = false;
-        if (touchService != null) {
-            try { touchService.stopCapture(); } catch (Exception ignored) { }
+        if (statusReceiver != null) {
+            try { unregisterReceiver(statusReceiver); } catch (RuntimeException ignored) { }
+            statusReceiver = null;
         }
-        if (bindRequested && Shizuku.pingBinder()) {
-            try { Shizuku.unbindUserService(userServiceArgs, serviceConnection, true); }
-            catch (RuntimeException ignored) { }
-        }
-        touchService = null;
-        bindRequested = false;
         Shizuku.removeBinderReceivedListener(binderReceivedListener);
         Shizuku.removeBinderDeadListener(binderDeadListener);
         Shizuku.removeRequestPermissionResultListener(permissionResultListener);
+        // Deliberately do NOT stop/unbind the touch reader here. OverlayService owns it.
         super.onDestroy();
     }
 
