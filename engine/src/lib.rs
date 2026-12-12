@@ -6,7 +6,7 @@ use std::{
     sync::{
         Mutex,
         Once,
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -28,6 +28,7 @@ static PANIC_HOOK: Once = Once::new();
 static SURFACE_WIDTH: AtomicU32 = AtomicU32::new(220);
 static SURFACE_HEIGHT: AtomicU32 = AtomicU32::new(260);
 static LIP_SYNC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_TRACKING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FACE_YAW_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_PITCH_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_ROLL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
@@ -409,6 +410,7 @@ impl Engine {
         let yaw = self.smoothed_face[0] * 0.5;
         let pitch = self.smoothed_face[1] * -0.5;
         let roll = self.smoothed_face[2] * -0.5;
+        let face_active = FACE_TRACKING_ACTIVE.load(Ordering::Relaxed);
         let values = [
             yaw, pitch, roll,
             (yaw / 30.0).clamp(-1.0, 1.0),
@@ -419,7 +421,12 @@ impl Engine {
                 f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed))
             ),
         ];
-        for (index, value) in self.avatar.face_parameter_indices.iter().zip(values) {
+        for (position, (index, value)) in self.avatar.face_parameter_indices.iter()
+                .zip(values).enumerate() {
+            // When no face is currently detected, keep the built-in eye blink
+            // and microphone lip-sync controllers alive instead of forcing
+            // neutral face values over their animation parameters.
+            if !face_active && position >= 5 { continue; }
             if let Some(parameter_index) = index {
                 self.avatar.runtime.set_parameter_by_index(*parameter_index, value);
             }
@@ -617,10 +624,11 @@ pub extern "C" fn vtuber_engine_set_lip_sync(level: f32) {
 
 #[no_mangle]
 pub extern "C" fn vtuber_engine_set_face_tracking(
-    yaw: f32, pitch: f32, roll: f32,
+    enabled: bool, yaw: f32, pitch: f32, roll: f32,
     left_eye_open: f32, right_eye_open: f32, mouth_open: f32,
     smoothing: f32,
 ) {
+    FACE_TRACKING_ACTIVE.store(enabled, Ordering::Relaxed);
     if yaw.is_finite() { FACE_YAW_BITS.store(yaw.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
     if pitch.is_finite() { FACE_PITCH_BITS.store(pitch.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
     if roll.is_finite() { FACE_ROLL_BITS.store(roll.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
