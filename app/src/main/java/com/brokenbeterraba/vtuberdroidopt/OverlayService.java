@@ -560,12 +560,16 @@ public final class OverlayService extends Service {
             }
             final int wantedWidth = Math.min(640, AppSettings.cameraWidth(this));
             final int wantedHeight = Math.min(480, AppSettings.cameraHeight(this));
-            final Size chosen = Collections.min(Arrays.asList(sizes), Comparator.comparingDouble(s -> {
-                double aspectPenalty = Math.abs((double) s.getWidth() / Math.max(1, s.getHeight())
-                        - (double) wantedWidth / wantedHeight) * 1000000.0;
-                double sizePenalty = Math.abs((long) s.getWidth() * s.getHeight()
-                        - (long) wantedWidth * wantedHeight);
-                return aspectPenalty + sizePenalty;
+            final double targetAspect = (double) wantedWidth / wantedHeight;
+            final double targetArea = (double) wantedWidth * wantedHeight;
+            final Size chosen = Collections.min(Arrays.asList(sizes), Comparator.comparingDouble(size -> {
+                double aspectDifference = Math.abs((double) size.getWidth()
+                        / Math.max(1, size.getHeight()) - targetAspect);
+                double areaRatio = (double) size.getWidth() * size.getHeight() / targetArea;
+                // Balance useful detail and matching aspect ratio. Never let an exact
+                // 16:9 match at 1280x720 beat a smaller stream near the target area.
+                double areaPenalty = Math.abs(Math.log(Math.max(0.01, areaRatio)));
+                return areaPenalty * 0.65 + aspectDifference * 0.80;
             }));
             Integer sensor = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
             cameraSensorOrientation = sensor == null ? 0 : sensor;
@@ -644,6 +648,19 @@ public final class OverlayService extends Service {
                         faceFrameInFlight.set(false);
                         return;
                     }
+                    // Some older cameras expose only a 1280x720 YUV stream even
+                    // when a smaller target was requested. Downscale before inference.
+                    if (bitmap.getWidth() > 640 || bitmap.getHeight() > 480) {
+                        float scale = Math.min(640.0f / bitmap.getWidth(),
+                                480.0f / bitmap.getHeight());
+                        Bitmap scaled = Bitmap.createScaledBitmap(bitmap,
+                                Math.max(1, Math.round(bitmap.getWidth() * scale)),
+                                Math.max(1, Math.round(bitmap.getHeight() * scale)), true);
+                        if (scaled != bitmap) {
+                            bitmap.recycle();
+                            bitmap = scaled;
+                        }
+                    }
 
                     int rotation = getCameraRotationDegrees(characteristics);
                     if (rotation != 0) {
@@ -656,6 +673,11 @@ public final class OverlayService extends Service {
 
                     final Bitmap frameBitmap = bitmap;
                     bitmap = null;
+                    if (!isCameraGenerationCurrent(token, ownerThread, reader)) {
+                        if (!frameBitmap.isRecycled()) frameBitmap.recycle();
+                        faceFrameInFlight.set(false);
+                        return;
+                    }
                     boolean posted = inferenceHandler.post(() -> {
                         MPImage mpImage = null;
                         try {
