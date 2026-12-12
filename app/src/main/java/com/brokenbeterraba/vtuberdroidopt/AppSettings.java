@@ -8,6 +8,7 @@ public final class AppSettings {
     public static final String CAMERA_FACING = "camera_facing";
     public static final String CAMERA_SIZE = "camera_size";
     public static final String CAMERA_FPS = "camera_fps";
+    public static final String RENDER_FPS = "render_fps";
     public static final String TEXTURE_SIDE = "texture_side";
     public static final String TEXTURE_BUDGET = "texture_budget";
     public static final String SENSITIVITY_HEAD = "sensitivity_head";
@@ -45,6 +46,7 @@ public final class AppSettings {
         catch (Exception ignored) { return fallback; }
     }
     public static int cameraFps(Context c) { return parseStringInt(c, CAMERA_FPS, 15); }
+    public static int renderFps(Context c) { return parseStringInt(c, RENDER_FPS, 24); }
     public static int textureSide(Context c) { return parseStringInt(c, TEXTURE_SIDE, 512); }
     public static int textureBudget(Context c) { return parseStringInt(c, TEXTURE_BUDGET, 24); }
     public static float headSensitivity(Context c) { return integer(c, SENSITIVITY_HEAD, 150) / 100.0f; }
