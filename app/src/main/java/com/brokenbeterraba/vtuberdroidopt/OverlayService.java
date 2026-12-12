@@ -939,8 +939,11 @@ public final class OverlayService extends Service {
         float mouthPress = (expressionScore(blend, "mouthPressLeft")
                 + expressionScore(blend, "mouthPressRight")) * 0.5f;
         float mouthPucker = expressionScore(blend, "mouthPucker");
+        float noseSneer = (expressionScore(blend, "noseSneerLeft")
+                + expressionScore(blend, "noseSneerRight")) * 0.5f;
         float mouthForm = clamp((smile - frown * 1.10f - mouthPress * 0.70f
-                - mouthPucker * 0.25f) * expressionGain, -1.0f, 1.0f);
+                - mouthPucker * 0.25f - noseSneer * 0.30f) * expressionGain,
+                -1.0f, 1.0f);
 
         float innerUp = expressionScore(blend, "browInnerUp");
         float browLeft = clamp(innerUp * 0.45f
@@ -967,9 +970,9 @@ public final class OverlayService extends Service {
         if (now - lastFaceDiagnosticsTimestamp >= 1500L) {
             lastFaceDiagnosticsTimestamp = now;
             VtuberLog.i("FaceTrack", String.format(java.util.Locale.US,
-                    "pose=(%.1f,%.1f,%.1f) gaze=(%.2f,%.2f) blink=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
+                    "pose=(%.1f,%.1f,%.1f) gaze=(%.2f,%.2f) blink=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
                     yaw, pitch, roll, gazeX, gazeY, blinkLeft, blinkRight,
-                    mouthOpen, smile, frown, mouthPress, browLeft, browRight,
+                    mouthOpen, smile, frown, mouthPress, noseSneer, browLeft, browRight,
                     squintLeft, squintRight, expressionBaselineReady ? "ready" : "calibrating"));
         }
     }
