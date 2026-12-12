@@ -96,9 +96,13 @@ public final class OverlayService extends Service {
         VtuberLog.i("OverlayService", "onCreate; API=" + Build.VERSION.SDK_INT
                 + ", native bridge loading");
         try {
+            // Load the Rust dependency explicitly first. The CMake/linker build also
+            // verifies that the bridge depends on the SONAME, never the CI path.
+            System.loadLibrary("vtuberdroid_engine");
+            VtuberLog.i("OverlayService", "Rust Live2D engine library loaded");
             System.loadLibrary("vtuberdroid_bridge");
             nativeLoaded = true;
-            VtuberLog.i("OverlayService", "Native JNI bridge loaded");
+            VtuberLog.i("OverlayService", "Native JNI bridge loaded; engine ready");
         } catch (Throwable error) {
             nativeLoaded = false;
             VtuberLog.e("OverlayService", "Could not load vtuberdroid_bridge", error);
@@ -124,6 +128,13 @@ public final class OverlayService extends Service {
         String action = intent.getAction();
         VtuberLog.i("OverlayService", "Action received: " + action);
         if (ACTION_START.equals(action)) {
+            if (!nativeLoaded) {
+                VtuberLog.e("OverlayService", "Overlay start refused: native engine did not load", null);
+                android.widget.Toast.makeText(this,
+                        "Motor Live2D não carregou. Consulte vtuberdroid/logs/latest.log.",
+                        android.widget.Toast.LENGTH_LONG).show();
+                return START_NOT_STICKY;
+            }
             String requestedModel = intent.getStringExtra(EXTRA_MODEL);
             boolean modelChanged = requestedModel != null
                     && !requestedModel.equals(selectedModelPath);
@@ -145,6 +156,10 @@ public final class OverlayService extends Service {
             touchThrough = intent.getBooleanExtra(EXTRA_ENABLED, false);
             updateTouchFlags();
         } else if (ACTION_MODEL.equals(action)) {
+            if (!nativeLoaded) {
+                VtuberLog.e("OverlayService", "Model selection ignored: native engine did not load", null);
+                return START_NOT_STICKY;
+            }
             selectedModelPath = intent.getStringExtra(EXTRA_MODEL);
             ensureOverlay();
             restartRenderEngine();
