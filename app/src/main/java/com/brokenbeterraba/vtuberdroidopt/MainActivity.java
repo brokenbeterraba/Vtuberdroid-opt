@@ -38,6 +38,7 @@ public final class MainActivity extends Activity {
     private Switch cameraSwitch;
     private Switch micSwitch;
     private Switch touchSwitch;
+    private Switch touchGazeSwitch;
     private String selectedModelPath;
     private android.content.BroadcastReceiver cameraStatusReceiver;
 
@@ -140,6 +141,34 @@ public final class MainActivity extends Activity {
         touchSwitch.setOnCheckedChangeListener((b, checked) ->
                 sendBoolean(OverlayService.ACTION_TOUCH, checked));
         root.addView(touchSwitch);
+
+        android.content.SharedPreferences touchPreferences =
+                getSharedPreferences("vtuberdroid_touch", MODE_PRIVATE);
+        touchGazeSwitch = new Switch(this);
+        touchGazeSwitch.setText("Olhar acompanha onde toco na tela (opcional / ADB)");
+        touchGazeSwitch.setTextColor(Color.BLACK);
+        touchGazeSwitch.setChecked(touchPreferences.getBoolean("gaze_enabled", false));
+        touchGazeSwitch.setOnCheckedChangeListener((b, checked) -> {
+            touchPreferences.edit().putBoolean("gaze_enabled", checked).apply();
+            Intent gazeIntent = new Intent(OverlayService.ACTION_TOUCH_GAZE_ENABLED);
+            gazeIntent.setPackage(getPackageName());
+            gazeIntent.putExtra(OverlayService.EXTRA_ENABLED, checked);
+            sendBroadcast(gazeIntent);
+            Toast.makeText(this, checked
+                    ? "Olhar por toque ativado. Configure a Depuração ADB opcional."
+                    : "Olhar por toque desativado.", Toast.LENGTH_SHORT).show();
+        });
+        root.addView(touchGazeSwitch);
+
+        Button touchDebug = button("Configurar Depuração Wi-Fi / olhar por toque");
+        touchDebug.setOnClickListener(v ->
+                startActivity(new Intent(this, TouchDebugActivity.class)));
+        root.addView(touchDebug);
+        TextView touchNote = new TextView(this);
+        touchNote.setText("A captura é opcional e só começa quando você solicitar na tela de depuração. Android 11 ou superior: use Depuração sem fio com Shizuku. Android 10: exige iniciar Shizuku por ADB via computador/USB.");
+        touchNote.setTextSize(12);
+        touchNote.setTextColor(Color.DKGRAY);
+        root.addView(touchNote);
 
         TextView scaleLabel = new TextView(this);
         scaleLabel.setText("Escala do personagem: 100%");
