@@ -123,6 +123,26 @@ public final class OverlayService extends Service {
     private volatile CameraCaptureSession cameraSession;
     private volatile ImageReader imageReader;
     private volatile long lastFaceTimestamp;
+    private volatile long lastCameraFrameTimestamp;
+    private volatile long lastFaceResultTimestamp;
+    private final Handler cameraHealthHandler = new Handler(Looper.getMainLooper());
+    private final Runnable cameraHealthCheck = new Runnable() {
+        @Override public void run() {
+            if (cameraThread == null && cameraDevice == null && cameraSession == null) return;
+            long now = SystemClock.elapsedRealtime();
+            long frameAge = lastCameraFrameTimestamp == 0L ? Long.MAX_VALUE : now - lastCameraFrameTimestamp;
+            long faceAge = lastFaceResultTimestamp == 0L ? Long.MAX_VALUE : now - lastFaceResultTimestamp;
+            if (frameAge > 4000L) {
+                publishCameraStatus("STALLED", "Câmera aberta, mas sem quadros há "
+                        + (frameAge == Long.MAX_VALUE ? "mais de 4" : (frameAge / 1000)) + " s. Tente Reiniciar câmera.");
+            } else if (faceAge > 4000L) {
+                publishCameraStatus("NO_FACE", "Câmera recebendo imagem; rosto não detectado. Ajuste iluminação/enquadramento.");
+            } else {
+                publishCameraStatus("OK", "Câmera e rastreamento recebendo dados normalmente.");
+            }
+            cameraHealthHandler.postDelayed(this, 2000L);
+        }
+    };
     private long lastFaceInferenceTimestamp;
     private long lastFaceDiagnosticsTimestamp;
     private long lastRecenterTimestamp;
@@ -146,6 +166,17 @@ public final class OverlayService extends Service {
             this.faceThread = faceThread;
             this.faceHandler = faceHandler;
         }
+    }
+
+    private void publishCameraStatus(String state, String detail) {
+        Intent status = new Intent("com.brokenbeterraba.vtuberdroidopt.CAMERA_STATUS");
+        status.setPackage(getPackageName());
+        status.putExtra("state", state);
+        status.putExtra("detail", detail);
+        status.putExtra("frames", lastCameraFrameTimestamp);
+        status.putExtra("face", lastFaceResultTimestamp);
+        sendBroadcast(status);
+        VtuberLog.i("CameraHealth", state + ": " + detail);
     }
 
     @Override
@@ -231,8 +262,12 @@ public final class OverlayService extends Service {
             ensureOverlay();
             restartRenderEngine();
         } else if (ACTION_CAMERA.equals(action)) {
-            if (intent.getBooleanExtra(EXTRA_ENABLED, false)) startCameraCapture();
-            else stopCameraCapture();
+            if (intent.getBooleanExtra(EXTRA_ENABLED, false)) {
+                // Always perform an orderly restart. This also recovers a stale
+                // Camera2 session after changing resolution or switching cameras.
+                stopCameraCapture();
+                startCameraCapture();
+            } else stopCameraCapture();
         } else if (ACTION_MIC.equals(action)) {
             if (intent.getBooleanExtra(EXTRA_ENABLED, false)) startMicrophone();
             else stopMicrophone();
@@ -563,6 +598,11 @@ public final class OverlayService extends Service {
         }
 
         final long token = ++cameraGeneration;
+        lastCameraFrameTimestamp = 0L;
+        lastFaceResultTimestamp = 0L;
+        cameraHealthHandler.removeCallbacks(cameraHealthCheck);
+        publishCameraStatus("STARTING", "Abrindo câmera e inicializando o rastreador facial…");
+        cameraHealthHandler.postDelayed(cameraHealthCheck, 4000L);
         final HandlerThread ownerThread = new HandlerThread("vt-camera");
         cameraThread = ownerThread;
         ownerThread.start();
@@ -696,6 +736,7 @@ public final class OverlayService extends Service {
                 try {
                     image = availableReader.acquireLatestImage();
                     if (image == null) return;
+                    lastCameraFrameTimestamp = SystemClock.elapsedRealtime();
                     // Acquire and immediately release camera buffers when inference is busy.
                     if (!faceFrameInFlight.compareAndSet(false, true)) {
                         image.close();
@@ -805,6 +846,7 @@ public final class OverlayService extends Service {
                                                     chooseFps(characteristics));
                                             session.setRepeatingRequest(request.build(), null, ownerHandler);
                                             VtuberLog.i("Camera", "Low-resolution camera capture is running");
+                                            publishCameraStatus("WAITING_FRAMES", "Sessão configurada; aguardando os primeiros quadros da câmera.");
                                         } catch (Throwable error) {
                                             VtuberLog.e("Camera", "Could not configure repeating camera request", error);
                                             try { session.close(); } catch (Throwable ignored) { }
@@ -963,6 +1005,7 @@ public final class OverlayService extends Service {
             VtuberLog.i("FaceTrack", "Head reference recalibrated; profile=" + profile);
         }
         lastFaceTimestamp = now;
+        lastFaceResultTimestamp = SystemClock.elapsedRealtime();
 
         float headGain = AppSettings.headSensitivity(this);
         float gazeGain = AppSettings.gazeSensitivity(this);
@@ -1136,6 +1179,8 @@ public final class OverlayService extends Service {
     // service monitor. It never joins a worker while holding the monitor.
     private CameraStop stopCameraCaptureLocked() {
         ++cameraGeneration;
+        cameraHealthHandler.removeCallbacks(cameraHealthCheck);
+        publishCameraStatus("STOPPED", "Captura da câmera desligada.");
         VtuberLog.i("Camera", "Stopping camera; next generation=" + cameraGeneration);
 
         CameraCaptureSession session = cameraSession;
