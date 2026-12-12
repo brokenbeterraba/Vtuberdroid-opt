@@ -808,7 +808,7 @@ public final class OverlayService extends Service {
                 VtuberLog.w("FaceTrack", "Face detector close: " + error);
             }
         }
-        if (nativeLoaded) nativeSetFaceTracking(0, 0, 0, 1, 1, 0, AppSettings.smoothing(this));
+        if (nativeLoaded) nativeSetFaceTracking(false, 0, 0, 0, 1, 1, 0, AppSettings.smoothing(this));
         faceBaselineReady = false;
         faceFrameInFlight.set(false);
 
