@@ -47,6 +47,7 @@ import android.view.WindowManager;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class OverlayService extends Service {
     static final String ACTION_START = "vtuberdroid.START";
@@ -101,6 +102,7 @@ public final class OverlayService extends Service {
     private volatile CameraCaptureSession cameraSession;
     private volatile ImageReader imageReader;
     private FaceDetector faceDetector;
+    private final AtomicBoolean faceFrameInFlight = new AtomicBoolean(false);
     private volatile long lastFaceTimestamp;
     private long lastRecenterTimestamp;
     private boolean faceBaselineReady;
@@ -190,12 +192,19 @@ public final class OverlayService extends Service {
             if (intent.getBooleanExtra(EXTRA_ENABLED, false)) startMicrophone();
             else stopMicrophone();
         } else if (ACTION_CONFIG.equals(action)) {
-            if (cameraThread != null) {
+            boolean wasCameraRunning = cameraThread != null;
+            if (wasCameraRunning) {
                 stopCameraCapture();
                 startCameraCapture();
             }
             if (nativeLoaded) {
                 nativeSetTextureConfig(AppSettings.textureSide(this), AppSettings.textureBudget(this));
+                if (renderThread != null && renderThread.isAlive()) restartRenderEngine();
+            }
+            if (!wasCameraRunning && (renderThread == null || !renderThread.isAlive())) {
+                stopForeground(true);
+                stopSelf();
+                return START_NOT_STICKY;
             }
         }
         return START_STICKY;
@@ -538,8 +547,16 @@ public final class OverlayService extends Service {
                 try {
                     image = availableReader.acquireLatestImage();
                     if (image == null) return;
+                    if (!faceFrameInFlight.compareAndSet(false, true)) {
+                        image.close();
+                        return;
+                    }
                     FaceDetector detector = faceDetector;
-                    if (detector == null) { image.close(); return; }
+                    if (detector == null) {
+                        faceFrameInFlight.set(false);
+                        image.close();
+                        return;
+                    }
                     int rotation = getCameraRotationDegrees(characteristics);
                     InputImage input = InputImage.fromMediaImage(image, rotation);
                     final Image ownedImage = image;
@@ -549,8 +566,10 @@ public final class OverlayService extends Service {
                                     VtuberLog.e("FaceTrack", "Face detection failed", error))
                             .addOnCompleteListener(task -> {
                                 try { ownedImage.close(); } catch (Throwable ignored) { }
+                                faceFrameInFlight.set(false);
                             });
                 } catch (Throwable error) {
+                    faceFrameInFlight.set(false);
                     if (image != null) try { image.close(); } catch (Throwable ignored) { }
                     VtuberLog.e("FaceTrack", "Could not submit camera frame to detector", error);
                 }
@@ -676,6 +695,10 @@ public final class OverlayService extends Service {
             if (AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true)) {
                 faceBaselineReady = false;
             }
+            if (nativeLoaded) {
+                nativeSetFaceTracking(0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f,
+                        AppSettings.smoothing(this));
+            }
             return;
         }
         Face face = faces.get(0);
@@ -780,6 +803,7 @@ public final class OverlayService extends Service {
         }
         if (nativeLoaded) nativeSetFaceTracking(0, 0, 0, 1, 1, 0, AppSettings.smoothing(this));
         faceBaselineReady = false;
+        faceFrameInFlight.set(false);
 
         HandlerThread thread = cameraThread;
         cameraThread = null;
