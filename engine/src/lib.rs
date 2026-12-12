@@ -1,7 +1,7 @@
 use std::{
     ffi::{CStr, c_char, c_void},
     io::{self, Cursor},
-    path::{Path, PathBuf},
+    path::Path,
     ptr::NonNull,
     sync::{
         Mutex,
@@ -11,13 +11,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use image::{DynamicImage, ImageFormat, imageops::FilterType};
+use image::{ImageFormat, imageops::FilterType};
 use log::{error, info, warn};
 use mocari::{
     Breath, EyeBlink, LipSync, ModelAnimator, MotionManager, MotionPlayer, MotionPriority,
     assets::{AssetSource, load_model_runtime_from_source},
     core::Matrix44,
-    motion::{load_motion},
+    motion::load_motion,
     render::wgpu::{WgpuLive2dRenderer, WgpuModelRenderer, WgpuTexture, preferred_surface_format},
 };
 
@@ -178,7 +178,7 @@ impl Engine {
                 max_texture_dimension_2d: 4096,
                 ..wgpu::Limits::downlevel_defaults()
             },
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
         }).await.map_err(|e| format!("GPU device creation failed: {e}"))?;
