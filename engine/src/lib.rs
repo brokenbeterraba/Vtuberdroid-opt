@@ -35,6 +35,12 @@ static FACE_ROLL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_LEFT_EYE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static FACE_RIGHT_EYE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static FACE_MOUTH_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_GAZE_X_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_GAZE_Y_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_MOUTH_FORM_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_BROW_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_EYE_SQUINT_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FACE_CHEEK_PUFF_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_SMOOTHING_BITS: AtomicU32 = AtomicU32::new(0.65f32.to_bits());
 static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(512);
 static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(24);
@@ -131,7 +137,7 @@ struct LoadedAvatar {
     textures: Vec<WgpuTexture>,
     renderer: WgpuModelRenderer,
     transform: Matrix44,
-    face_parameter_indices: [Option<usize>; 8],
+    face_parameter_indices: [Option<usize>; 14],
 }
 
 struct Engine {
@@ -143,7 +149,7 @@ struct Engine {
     config: wgpu::SurfaceConfiguration,
     avatar: LoadedAvatar,
     last_frame: Instant,
-    smoothed_face: [f32; 6],
+    smoothed_face: [f32; 12],
 }
 
 impl Engine {
@@ -265,7 +271,7 @@ impl Engine {
             config,
             avatar,
             last_frame: Instant::now(),
-            smoothed_face: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            smoothed_face: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         })
     }
 
@@ -343,8 +349,10 @@ impl Engine {
         // cached integer indices instead of repeated string lookups.
         let face_parameter_indices = [
             "ParamAngleX", "ParamAngleY", "ParamAngleZ",
-            "ParamEyeBallX", "ParamEyeBallY", "ParamEyeLOpen",
-            "ParamEyeROpen", "ParamMouthOpenY",
+            "ParamEyeBallX", "ParamEyeBallY",
+            "ParamEyeLOpen", "ParamEyeROpen", "ParamMouthOpenY",
+            "ParamMouthForm", "ParamBrowLY", "ParamBrowRY",
+            "ParamEyeLSmile", "ParamEyeRSmile", "ParamCheek",
         ].map(|id| runtime.parameter_index(id));
         let transform = fit_model_matrix(runtime.meshes(), width.max(1), height.max(1))
             .ok_or_else(|| "model contains no drawable geometry".to_string())?;
@@ -389,44 +397,64 @@ impl Engine {
         self.avatar.animator.update(&mut self.avatar.runtime, delta)
             .ok_or_else(|| "model update failed".to_string())?;
 
-        // FaceTrack values are normalized on the Android side. Smooth them here
-        // on the render thread and apply directly to standard Cubism parameters.
+        // MediaPipe Face Landmarker values are normalized on Android.
+        // Blendshapes drive gaze, blinking, mouth shape, brows and cheek motion.
         let targets = [
             f32::from_bits(FACE_YAW_BITS.load(Ordering::Relaxed)),
             f32::from_bits(FACE_PITCH_BITS.load(Ordering::Relaxed)),
             f32::from_bits(FACE_ROLL_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(FACE_GAZE_X_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(FACE_GAZE_Y_BITS.load(Ordering::Relaxed)),
             f32::from_bits(FACE_LEFT_EYE_BITS.load(Ordering::Relaxed)),
             f32::from_bits(FACE_RIGHT_EYE_BITS.load(Ordering::Relaxed)),
             f32::from_bits(FACE_MOUTH_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(FACE_MOUTH_FORM_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(FACE_BROW_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(FACE_EYE_SQUINT_BITS.load(Ordering::Relaxed)),
+            f32::from_bits(FACE_CHEEK_PUFF_BITS.load(Ordering::Relaxed)),
         ];
         let smoothing = f32::from_bits(FACE_SMOOTHING_BITS.load(Ordering::Relaxed))
             .clamp(0.0, 0.95);
         let alpha = (1.0 - smoothing).clamp(0.02, 1.0);
-        for (current, target) in self.smoothed_face.iter_mut().zip(targets) {
-            if target.is_finite() {
-                *current += (target.clamp(-60.0, 60.0) - *current) * alpha;
+        for (position, (current, target)) in self.smoothed_face.iter_mut().zip(targets).enumerate() {
+            if !target.is_finite() {
+                continue;
             }
+            let (minimum, maximum) = match position {
+                0..=2 => (-60.0, 60.0),
+                3..=4 | 8..=9 => (-1.0, 1.0),
+                _ => (0.0, 1.0),
+            };
+            *current += (target.clamp(minimum, maximum) - *current) * alpha;
         }
+
         let yaw = self.smoothed_face[0] * 0.5;
         let pitch = self.smoothed_face[1] * -0.5;
         let roll = self.smoothed_face[2] * -0.5;
         let face_active = FACE_TRACKING_ACTIVE.load(Ordering::Relaxed);
+        let lip_level = f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed))
+            .clamp(0.0, 1.0);
+        let mouth_open = self.smoothed_face[7].clamp(0.0, 1.0).max(lip_level);
         let values = [
             yaw, pitch, roll,
-            (yaw / 30.0).clamp(-1.0, 1.0),
-            (pitch / 30.0).clamp(-1.0, 1.0),
-            self.smoothed_face[3].clamp(0.0, 1.0),
-            self.smoothed_face[4].clamp(0.0, 1.0),
-            self.smoothed_face[5].clamp(0.0, 1.0).max(
-                f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed))
-            ),
+            self.smoothed_face[3].clamp(-1.0, 1.0),
+            self.smoothed_face[4].clamp(-1.0, 1.0),
+            self.smoothed_face[5].clamp(0.0, 1.0),
+            self.smoothed_face[6].clamp(0.0, 1.0),
+            mouth_open,
+            self.smoothed_face[8].clamp(-1.0, 1.0),
+            self.smoothed_face[9].clamp(-1.0, 1.0),
+            self.smoothed_face[9].clamp(-1.0, 1.0),
+            self.smoothed_face[10].clamp(0.0, 1.0),
+            self.smoothed_face[10].clamp(0.0, 1.0),
+            self.smoothed_face[11].clamp(0.0, 1.0),
         ];
         for (position, (index, value)) in self.avatar.face_parameter_indices.iter()
                 .zip(values).enumerate() {
-            // When no face is currently detected, keep the built-in eye blink
-            // and microphone lip-sync controllers alive instead of forcing
-            // neutral face values over their animation parameters.
-            if !face_active && position >= 5 { continue; }
+            // When no face is present, retain native blinking and audio lip-sync.
+            if !face_active && position >= 5 {
+                continue;
+            }
             if let Some(parameter_index) = index {
                 self.avatar.runtime.set_parameter_by_index(*parameter_index, value);
             }
@@ -625,8 +653,10 @@ pub extern "C" fn vtuber_engine_set_lip_sync(level: f32) {
 #[no_mangle]
 pub extern "C" fn vtuber_engine_set_face_tracking(
     enabled: bool, yaw: f32, pitch: f32, roll: f32,
-    left_eye_open: f32, right_eye_open: f32, mouth_open: f32,
-    smoothing: f32,
+    left_eye_open: f32, right_eye_open: f32,
+    gaze_x: f32, gaze_y: f32, mouth_open: f32,
+    mouth_form: f32, brow: f32, eye_squint: f32,
+    cheek_puff: f32, smoothing: f32,
 ) {
     FACE_TRACKING_ACTIVE.store(enabled, Ordering::Relaxed);
     if yaw.is_finite() { FACE_YAW_BITS.store(yaw.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
@@ -634,7 +664,13 @@ pub extern "C" fn vtuber_engine_set_face_tracking(
     if roll.is_finite() { FACE_ROLL_BITS.store(roll.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
     if left_eye_open.is_finite() { FACE_LEFT_EYE_BITS.store(left_eye_open.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
     if right_eye_open.is_finite() { FACE_RIGHT_EYE_BITS.store(right_eye_open.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+    if gaze_x.is_finite() { FACE_GAZE_X_BITS.store(gaze_x.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed); }
+    if gaze_y.is_finite() { FACE_GAZE_Y_BITS.store(gaze_y.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed); }
     if mouth_open.is_finite() { FACE_MOUTH_BITS.store(mouth_open.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+    if mouth_form.is_finite() { FACE_MOUTH_FORM_BITS.store(mouth_form.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed); }
+    if brow.is_finite() { FACE_BROW_BITS.store(brow.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed); }
+    if eye_squint.is_finite() { FACE_EYE_SQUINT_BITS.store(eye_squint.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+    if cheek_puff.is_finite() { FACE_CHEEK_PUFF_BITS.store(cheek_puff.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
     if smoothing.is_finite() { FACE_SMOOTHING_BITS.store(smoothing.clamp(0.0, 0.95).to_bits(), Ordering::Relaxed); }
 }
 
