@@ -42,6 +42,8 @@ public final class AdvancedSettingsActivity extends Activity {
                 AppSettings.CAMERA_SIZE, new String[]{"160x120","320x240","640x480","1280x720"}, "320x240");
         addSpinner(root, "FPS da câmera", new String[]{"10 FPS (econômico)", "15 FPS (recomendado)", "24 FPS", "30 FPS (pesado)"},
                 AppSettings.CAMERA_FPS, new String[]{"10","15","24","30"}, "15");
+        addSpinner(root, "FPS do renderizador Live2D", new String[]{"12 FPS (máxima economia)", "15 FPS", "20 FPS (econômico)", "24 FPS (padrão)", "30 FPS (mais fluido)"},
+                AppSettings.RENDER_FPS, new String[]{"12","15","20","24","30"}, "24");
         addSpinner(root, "Lado máximo das texturas do modelo", new String[]{"256 px", "512 px (recomendado)", "1024 px", "2048 px (pesado)"},
                 AppSettings.TEXTURE_SIDE, new String[]{"256","512","1024","2048"}, "512");
         addSpinner(root, "Orçamento de memória para texturas", new String[]{"12 MB", "24 MB (econômico)", "32 MB", "48 MB", "64 MB (alto)"},
