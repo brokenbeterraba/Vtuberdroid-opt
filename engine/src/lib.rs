@@ -22,7 +22,7 @@ use mocari::{
     render::wgpu::{WgpuLive2dRenderer, WgpuModelRenderer, WgpuTexture, preferred_surface_format},
 };
 
-static ENGINE_SESSION: AtomicU64 = AtomicU64::new(0);
+static ENGINE_SESSION: AtomicU64 = AtomicU64::new(0);\nstatic PANIC_HOOK: Once = Once::new();
 static SURFACE_WIDTH: AtomicU32 = AtomicU32::new(220);
 static SURFACE_HEIGHT: AtomicU32 = AtomicU32::new(260);
 static LIP_SYNC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
@@ -231,8 +231,10 @@ impl Engine {
             model_path,
         )?;
 
+        info!("[engine] surface capabilities: formats={:?}, alpha_modes={:?}, present_modes={:?}",
+            caps.formats, caps.alpha_modes, caps.present_modes);
         info!(
-            "[engine] ready: {}x{}, {:?}, alpha={:?}",
+            "[engine] OpenGL ES renderer ready: {}x{}, {:?}, alpha={:?}",
             config.width, config.height, format, alpha_mode
         );
 
@@ -462,6 +464,11 @@ pub extern "C" fn vtuber_engine_run(
             .with_max_level(log::LevelFilter::Debug)
             .with_tag("VtuberDroid"),
     );
+    PANIC_HOOK.call_once(|| {
+        std::panic::set_hook(Box::new(|panic_info| {
+            error!("[engine] Rust panic: {panic_info}");
+        }));
+    });
 
     if window_ptr.is_null() || model_path.is_null() {
         error!("[engine] invalid native window or model path");
