@@ -6,7 +6,7 @@ android {
 
     defaultConfig {
         applicationId 'com.brokenbeterraba.vtuberdroidopt'
-        minSdk 24
+        minSdk 28
         targetSdk 29
         versionCode 5
         versionName '0.5.0'
