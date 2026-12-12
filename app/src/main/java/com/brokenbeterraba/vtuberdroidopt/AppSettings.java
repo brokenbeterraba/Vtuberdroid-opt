@@ -40,9 +40,13 @@ public final class AppSettings {
         try { return Math.max(120, Integer.parseInt(parts[1])); }
         catch (Exception ignored) { return 240; }
     }
-    public static int cameraFps(Context c) { return integer(c, CAMERA_FPS, 15); }
-    public static int textureSide(Context c) { return integer(c, TEXTURE_SIDE, 512); }
-    public static int textureBudget(Context c) { return integer(c, TEXTURE_BUDGET, 24); }
+    private static int parseStringInt(Context c, String key, int fallback) {
+        try { return Integer.parseInt(string(c, key, String.valueOf(fallback))); }
+        catch (Exception ignored) { return fallback; }
+    }
+    public static int cameraFps(Context c) { return parseStringInt(c, CAMERA_FPS, 15); }
+    public static int textureSide(Context c) { return parseStringInt(c, TEXTURE_SIDE, 512); }
+    public static int textureBudget(Context c) { return parseStringInt(c, TEXTURE_BUDGET, 24); }
     public static float headSensitivity(Context c) { return integer(c, SENSITIVITY_HEAD, 150) / 100.0f; }
     public static float blinkSensitivity(Context c) { return integer(c, SENSITIVITY_BLINK, 150) / 100.0f; }
     public static float mouthSensitivity(Context c) { return integer(c, SENSITIVITY_MOUTH, 160) / 100.0f; }
