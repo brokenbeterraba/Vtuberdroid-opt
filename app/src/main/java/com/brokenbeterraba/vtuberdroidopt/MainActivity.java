@@ -43,6 +43,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        VtuberLog.initialize(this);
+        VtuberLog.i("MainActivity", "Application started; Android API="
+                + Build.VERSION.SDK_INT + ", device=" + Build.MANUFACTURER + " " + Build.MODEL);
+        VtuberLog.captureLogcatAsync("previous-session-startup");
         buildNativeUi();
         refreshModels();
     }
@@ -138,6 +142,15 @@ public final class MainActivity extends Activity {
         Button reload = button("Procurar modelos em /vtuberdroid");
         reload.setOnClickListener(v -> refreshModels());
         root.addView(reload);
+
+        Button exportLogs = button("Salvar diagnóstico / logs");
+        exportLogs.setOnClickListener(v -> {
+            VtuberLog.i("MainActivity", "User requested diagnostic export");
+            VtuberLog.captureLogcatAsync("manual-export");
+            Toast.makeText(this, "Logs em: " + VtuberLog.getLogDirectoryPath(),
+                    Toast.LENGTH_LONG).show();
+        });
+        root.addView(exportLogs);
 
         status = new TextView(this);
         status.setTextColor(Color.rgb(55, 48, 62));
@@ -244,6 +257,7 @@ public final class MainActivity extends Activity {
 
         File root = new File(ROOT_PATH);
         if (!root.exists()) root.mkdirs();
+        VtuberLog.i("ModelScanner", "Scanning model root: " + root.getAbsolutePath());
         List<File> found = new ArrayList<>();
         scanForModels(root, found, 0);
         Collections.sort(found, Comparator.comparing(this::modelDisplayName,
