@@ -9,6 +9,11 @@ void vtuber_engine_run(ANativeWindow* window, const char* model_path,
 void vtuber_engine_stop();
 void vtuber_engine_resize(std::uint32_t width, std::uint32_t height);
 void vtuber_engine_set_lip_sync(float level);
+void vtuber_engine_set_face_tracking(float yaw, float pitch, float roll,
+                                     float left_eye_open, float right_eye_open,
+                                     float mouth_open, float smoothing);
+void vtuber_engine_set_texture_config(std::uint32_t max_texture_side,
+                                       std::uint32_t memory_budget_mb);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -68,4 +73,20 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetLipSync(
     JNIEnv* /* env */, jobject /* thiz */, jfloat level) {
     vtuber_engine_set_lip_sync(level);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetFaceTracking(
+    JNIEnv* /* env */, jobject /* thiz */, jfloat yaw, jfloat pitch, jfloat roll,
+    jfloat left_eye_open, jfloat right_eye_open, jfloat mouth_open, jfloat smoothing) {
+    vtuber_engine_set_face_tracking(yaw, pitch, roll, left_eye_open, right_eye_open,
+                                    mouth_open, smoothing);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetTextureConfig(
+    JNIEnv* /* env */, jobject /* thiz */, jint max_texture_side, jint memory_budget_mb) {
+    vtuber_engine_set_texture_config(
+        static_cast<std::uint32_t>(max_texture_side > 0 ? max_texture_side : 512),
+        static_cast<std::uint32_t>(memory_budget_mb > 0 ? memory_budget_mb : 24));
 }
