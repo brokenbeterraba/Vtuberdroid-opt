@@ -74,6 +74,7 @@ public final class OverlayService extends Service {
     static final String ACTION_TOUCH_CAPTURE_START = "vtuberdroid.TOUCH_CAPTURE_START";
     static final String ACTION_TOUCH_CAPTURE_STOP = "vtuberdroid.TOUCH_CAPTURE_STOP";
     static final String ACTION_TOUCH_CAPTURE_ROTATION = "vtuberdroid.TOUCH_CAPTURE_ROTATION";
+    static final String ACTION_TOUCH_CAPTURE_STATUS = "vtuberdroid.TOUCH_CAPTURE_STATUS";
     static final String ACTION_CALIBRATE = "vtuberdroid.CALIBRATE";
     static final String ACTION_EXIT = "vtuberdroid.EXIT";
     static final String ACTION_MODEL = "vtuberdroid.MODEL";
@@ -542,6 +543,19 @@ public final class OverlayService extends Service {
             }
         } else if (ACTION_TOUCH_CAPTURE_ROTATION.equals(action)) {
             if (touchCaptureRequested && touchInputService != null) startRemoteTouchCapture();
+        } else if (ACTION_TOUCH_CAPTURE_STATUS.equals(action)) {
+            publishTouchStatus(touchCaptureRequested
+                    ? (touchInputService != null ? "RUNNING" : "CONNECTING")
+                    : "STOPPED",
+                    touchCaptureRequested
+                            ? "O leitor ADB permanece sob controle do OverlayService."
+                            : "Captura de toque desligada.");
+            if (!touchCaptureRequested && !overlayAdded && cameraThread == null
+                    && faceThread == null && !micRunning) {
+                stopForeground(true);
+                stopSelf();
+                return START_NOT_STICKY;
+            }
         } else if (ACTION_CALIBRATE.equals(action)) {
             faceBaselineReady = false;
             poseCalibrationFrames = 0;
