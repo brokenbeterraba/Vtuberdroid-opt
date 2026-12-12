@@ -247,7 +247,10 @@ public final class OverlayService extends Service {
                 publishCameraStatus("NO_FACE", "Inferência ativa; nenhum rosto reconhecido. Ajuste luz e enquadramento.");
                 cameraRecoveryAttempts = 0;
             } else {
-                publishCameraStatus("OK", "Câmera, inferência e rosto conectados normalmente.");
+                publishCameraStatus("OK", "Câmera + MediaPipe + rosto OK; JNI="
+                        + (nativeLoaded ? "pronto" : "indisponível")
+                        + "; overlay=" + overlayAdded
+                        + "; render=" + (renderThread != null && renderThread.isAlive()));
                 cameraRecoveryAttempts = 0;
             }
             cameraHealthHandler.postDelayed(this, 2000L);
@@ -513,6 +516,11 @@ public final class OverlayService extends Service {
             startTouchCapture();
         } else if (ACTION_TOUCH_CAPTURE_STOP.equals(action)) {
             stopTouchCapture();
+            if (!overlayAdded && cameraThread == null && faceThread == null && !micRunning) {
+                stopForeground(true);
+                stopSelf();
+                return START_NOT_STICKY;
+            }
         } else if (ACTION_TOUCH_CAPTURE_ROTATION.equals(action)) {
             if (touchCaptureRequested && touchInputService != null) startRemoteTouchCapture();
         } else if (ACTION_CALIBRATE.equals(action)) {
@@ -874,6 +882,9 @@ public final class OverlayService extends Service {
         }
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             VtuberLog.w("Camera", "Camera permission missing");
+            publishCameraStatus("PERMISSION_REQUIRED", "Conceda a permissão de câmera para iniciar o FaceTrack.");
+            cameraDesiredEnabled = false;
+            AppSettings.prefs(this).edit().putBoolean(AppSettings.CAMERA_ENABLED, false).apply();
             return;
         }
 
