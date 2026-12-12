@@ -76,7 +76,7 @@ public final class OverlayService extends Service {
     private native void nativeSetFaceTracking(float yaw, float pitch, float roll,
                                               float leftEyeOpen, float rightEyeOpen,
                                               float mouthOpen, float smoothing);
-    private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb);
+    private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb, int renderFps);
 
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
@@ -198,7 +198,7 @@ public final class OverlayService extends Service {
                 startCameraCapture();
             }
             if (nativeLoaded) {
-                nativeSetTextureConfig(AppSettings.textureSide(this), AppSettings.textureBudget(this));
+                nativeSetTextureConfig(AppSettings.textureSide(this), AppSettings.textureBudget(this), AppSettings.renderFps(this));
                 if (renderThread != null && renderThread.isAlive()) restartRenderEngine();
             }
             if (!wasCameraRunning && (renderThread == null || !renderThread.isAlive())) {
