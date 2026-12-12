@@ -561,15 +561,15 @@ public final class OverlayService extends Service {
                     InputImage input = InputImage.fromMediaImage(image, rotation);
                     final Image ownedImage = image;
                     detector.process(input)
-                            .addOnSuccessListener(faces -> handleFaceResults(faces))
+                            .addOnSuccessListener(faces -> handleFaceResults(faces, token))
                             .addOnFailureListener(error ->
                                     VtuberLog.e("FaceTrack", "Face detection failed", error))
                             .addOnCompleteListener(task -> {
                                 try { ownedImage.close(); } catch (Throwable ignored) { }
-                                faceFrameInFlight.set(false);
+                                if (cameraGeneration == token) faceFrameInFlight.set(false);
                             });
                 } catch (Throwable error) {
-                    faceFrameInFlight.set(false);
+                    if (cameraGeneration == token) faceFrameInFlight.set(false);
                     if (image != null) try { image.close(); } catch (Throwable ignored) { }
                     VtuberLog.e("FaceTrack", "Could not submit camera frame to detector", error);
                 }
@@ -690,7 +690,8 @@ public final class OverlayService extends Service {
         return (cameraSensorOrientation - rotation + 360) % 360;
     }
 
-    private void handleFaceResults(java.util.List<Face> faces) {
+    private void handleFaceResults(java.util.List<Face> faces, long token) {
+        if (cameraGeneration != token) return;
         if (faces == null || faces.isEmpty()) {
             if (AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true)) {
                 faceBaselineReady = false;
