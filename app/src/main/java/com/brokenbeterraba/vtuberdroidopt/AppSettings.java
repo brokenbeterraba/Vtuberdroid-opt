@@ -20,6 +20,13 @@ public final class AppSettings {
     public static final String RECENTER_PROFILE = "recenter_profile";
     public static final String AUTO_RECENTER_LOST = "auto_recenter_lost";
     public static final String HEAD_ROLL_ENABLED = "head_roll_enabled";
+    public static final String LINK_BLINK_WHEN_TURNED = "link_blink_when_turned";
+    public static final String BLINK_LINK_ANGLE = "blink_link_angle";
+    public static final String CAMERA_ENABLED = "camera_enabled";
+    public static final String MIC_ENABLED = "mic_enabled";
+    public static final String FACE_DETECTION_CONFIDENCE = "face_detection_confidence";
+    public static final String FACE_PRESENCE_CONFIDENCE = "face_presence_confidence";
+    public static final String FACE_TRACKING_CONFIDENCE = "face_tracking_confidence";
 
     private AppSettings() { }
     public static SharedPreferences prefs(Context c) {
@@ -58,4 +65,19 @@ public final class AppSettings {
     public static float gazeSensitivity(Context c) { return integer(c, SENSITIVITY_GAZE, 135) / 100.0f; }
     public static float expressionSensitivity(Context c) { return integer(c, SENSITIVITY_EXPRESSION, 160) / 100.0f; }
     public static float smoothing(Context c) { return integer(c, SMOOTHING, 40) / 100.0f; }
+    public static boolean linkBlinkWhenTurned(Context c) {
+        return bool(c, LINK_BLINK_WHEN_TURNED, true);
+    }
+    public static float blinkLinkAngle(Context c) {
+        return integer(c, BLINK_LINK_ANGLE, 28);
+    }
+    public static float faceDetectionConfidence(Context c) {
+        return integer(c, FACE_DETECTION_CONFIDENCE, 50) / 100.0f;
+    }
+    public static float facePresenceConfidence(Context c) {
+        return integer(c, FACE_PRESENCE_CONFIDENCE, 50) / 100.0f;
+    }
+    public static float faceTrackingConfidence(Context c) {
+        return integer(c, FACE_TRACKING_CONFIDENCE, 50) / 100.0f;
+    }
 }
