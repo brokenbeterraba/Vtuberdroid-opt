@@ -1,0 +1,520 @@
+use std::{
+    ffi::{CStr, c_char, c_void},
+    io::{self, Cursor},
+    path::{Path, PathBuf},
+    ptr::NonNull,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU32, AtomicF32, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use image::{DynamicImage, ImageFormat, imageops::FilterType};
+use log::{error, info, warn};
+use mocari::{
+    Breath, EyeBlink, LipSync, ModelAnimator, MotionManager, MotionPlayer, MotionPriority,
+    assets::{AssetSource, load_model_runtime_from_source},
+    core::Matrix44,
+    motion::{load_motion, load_motion_player},
+    render::wgpu::{WgpuLive2dRenderer, WgpuModelRenderer, WgpuTexture, preferred_surface_format},
+};
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static SURFACE_WIDTH: AtomicU32 = AtomicU32::new(220);
+static SURFACE_HEIGHT: AtomicU32 = AtomicU32::new(260);
+static LIP_SYNC_LEVEL: AtomicF32 = AtomicF32::new(0.0);
+
+const TARGET_FPS: u64 = 24;
+const MAX_TEXTURE_SIDE: u32 = 1024;
+const MAX_SOURCE_TEXTURE_SIDE: u32 = 4096;
+const MAX_TOTAL_TEXTURE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_FRAME_DELTA: f32 = 0.1;
+
+struct MobileAssets {
+    decode_lock: Mutex<()>,
+    decoded_budget: Mutex<u64>,
+}
+
+impl MobileAssets {
+    fn new() -> Self {
+        Self {
+            decode_lock: Mutex::new(()),
+            decoded_budget: Mutex::new(0),
+        }
+    }
+
+    fn resize_png(&self, path: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+        if bytes.len() < 24 || bytes.get(0..8) != Some(b"\x89PNG\r\n\x1a\n") {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid PNG header"));
+        }
+        let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap_or([0; 4]));
+        let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap_or([0; 4]));
+        if width == 0 || height == 0 || width > MAX_SOURCE_TEXTURE_SIDE || height > MAX_SOURCE_TEXTURE_SIDE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("texture {} has unsupported dimensions {}x{}", path.display(), width, height),
+            ));
+        }
+
+        let _serial = self.decode_lock.lock()
+            .map_err(|_| io::Error::other("texture decode lock poisoned"))?;
+
+        let largest = width.max(height);
+        let output = if largest > MAX_TEXTURE_SIDE {
+            let image = image::load_from_memory_with_format(&bytes, ImageFormat::Png)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            let resized = image.resize(
+                MAX_TEXTURE_SIDE,
+                MAX_TEXTURE_SIDE,
+                FilterType::Triangle,
+            );
+            let mut output = Cursor::new(Vec::new());
+            resized.write_to(&mut output, ImageFormat::Png)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            output.into_inner()
+        } else {
+            bytes
+        };
+
+        let output_image = image::ImageReader::with_format(Cursor::new(&output), ImageFormat::Png)
+            .into_dimensions()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        let decoded_bytes = u64::from(output_image.0)
+            .saturating_mul(u64::from(output_image.1))
+            .saturating_mul(4);
+        let mut budget = self.decoded_budget.lock()
+            .map_err(|_| io::Error::other("texture budget lock poisoned"))?;
+        *budget = budget.saturating_add(decoded_bytes);
+        if *budget > MAX_TOTAL_TEXTURE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("model textures exceed {} MiB decoded budget", MAX_TOTAL_TEXTURE_BYTES / (1024 * 1024)),
+            ));
+        }
+
+        Ok(output)
+    }
+}
+
+impl AssetSource for MobileAssets {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let bytes = std::fs::read(path)?;
+        if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png")) {
+            self.resize_png(path, bytes)
+        } else {
+            Ok(bytes)
+        }
+    }
+}
+
+struct LoadedAvatar {
+    runtime: mocari::ModelRuntime,
+    animator: ModelAnimator,
+    textures: Vec<WgpuTexture>,
+    renderer: WgpuModelRenderer,
+    transform: Matrix44,
+}
+
+struct Engine {
+    _instance: wgpu::Instance,
+    _adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    texture_factory: WgpuLive2dRenderer,
+    avatar: LoadedAvatar,
+    last_frame: Instant,
+}
+
+impl Engine {
+    async fn new(
+        window_ptr: *mut c_void,
+        width: u32,
+        height: u32,
+        model_path: &Path,
+    ) -> Result<Self, String> {
+        if window_ptr.is_null() {
+            return Err("Android surface pointer is null".into());
+        }
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            flags: wgpu::InstanceFlags::default(),
+            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+            backend_options: wgpu::BackendOptions::default(),
+            display: None,
+        });
+
+        let pointer = NonNull::new(window_ptr)
+            .ok_or_else(|| "Android ANativeWindow is null".to_string())?;
+        let raw_window = raw_window_handle::RawWindowHandle::AndroidNdk(
+            raw_window_handle::AndroidNdkWindowHandle::new(pointer),
+        );
+        let raw_display = raw_window_handle::RawDisplayHandle::Android(
+            raw_window_handle::AndroidDisplayHandle::new(),
+        );
+        let surface = unsafe {
+            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(raw_display),
+                raw_window_handle: raw_window,
+            })
+        }.map_err(|e| format!("surface creation failed: {e}"))?;
+
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            force_fallback_adapter: false,
+            compatible_surface: Some(&surface),
+            apply_limit_buckets: false,
+        }).await.map_err(|e| format!("Vulkan adapter unavailable: {e}"))?;
+
+        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("VtuberDroid low-memory renderer"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits {
+                max_texture_dimension_1d: 4096,
+                max_texture_dimension_2d: 4096,
+                ..wgpu::Limits::downlevel_defaults()
+            },
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            trace: wgpu::Trace::Off,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        }).await.map_err(|e| format!("GPU device creation failed: {e}"))?;
+
+        device.on_uncaptured_error(std::sync::Arc::new(|error| {
+            error!("[engine] uncaptured GPU error: {error}");
+        }));
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = preferred_surface_format(&caps.formats)
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| "surface exposes no supported color format".to_string())?;
+
+        let alpha_mode = [
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+            wgpu::CompositeAlphaMode::Inherit,
+        ].into_iter().find(|mode| caps.alpha_modes.contains(mode))
+            .unwrap_or(wgpu::CompositeAlphaMode::Auto);
+
+        if alpha_mode == wgpu::CompositeAlphaMode::Opaque {
+            warn!("[engine] Android surface only exposes opaque alpha; transparent composition may be unavailable");
+        }
+
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: width.max(1),
+            height: height.max(1),
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode,
+            view_formats: vec![],
+        };
+        surface.configure(&device, &config);
+
+        let texture_factory = WgpuLive2dRenderer::new(&device, format);
+        let avatar = Self::load_avatar(
+            &device,
+            &queue,
+            &texture_factory,
+            format,
+            config.width,
+            config.height,
+            model_path,
+        )?;
+
+        info!(
+            "[engine] ready: {}x{}, {:?}, alpha={:?}",
+            config.width, config.height, format, alpha_mode
+        );
+
+        Ok(Self {
+            _instance: instance,
+            _adapter: adapter,
+            device,
+            queue,
+            surface,
+            config,
+            texture_factory,
+            avatar,
+            last_frame: Instant::now(),
+        })
+    }
+
+    fn load_avatar(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture_factory: &WgpuLive2dRenderer,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        model_path: &Path,
+    ) -> Result<LoadedAvatar, String> {
+        let source = MobileAssets::new();
+        let loaded = load_model_runtime_from_source(model_path, &source)
+            .map_err(|e| format!("model load failed: {e}"))?;
+        let model_dir = loaded.model_dir().map(Path::to_path_buf)
+            .or_else(|| model_path.parent().map(Path::to_path_buf))
+            .ok_or_else(|| "model path has no parent directory".to_string())?;
+
+        let mut runtime = loaded.runtime().clone();
+        let textures = loaded.textures().iter().map(|texture| {
+            texture_factory.create_rgba8_texture(
+                device,
+                queue,
+                texture.width(),
+                texture.height(),
+                texture.rgba(),
+            ).map_err(|e| format!("GPU texture upload failed: {e}"))
+        }).collect::<Result<Vec<_>, _>>()?;
+        drop(loaded);
+
+        let mut animator = ModelAnimator {
+            motions: MotionManager::new(),
+            expressions: Default::default(),
+            eye_blink: Some(EyeBlink::default()),
+            breath: Some(Breath::default()),
+            look_at: None,
+            lip_sync: Some(LipSync::default()),
+        };
+
+        // Start the first idle motion when the model provides one.
+        if let Some((_, references)) = runtime.model().motions().iter()
+            .find(|(group, motions)| group.eq_ignore_ascii_case("idle") && !motions.is_empty())
+            .or_else(|| runtime.model().motions().iter().find(|(_, motions)| !motions.is_empty()))
+        {
+            if let Some(reference) = references.first() {
+                if let Ok(mut player) = load_motion_player(&model_dir, reference) {
+                    // Most exported idle motions are intended to loop.
+                    player.set_looping(true);
+                    let _ = animator.motions.play(player, MotionPriority::Idle);
+                }
+            }
+        }
+
+        // WgpuModelRenderer handles drawable order, clipping masks, inverted masks,
+        // offscreen groups, and advanced blend modes.
+        let renderer = WgpuModelRenderer::new(device, &runtime, format, width.max(1), height.max(1))
+            .map_err(|e| format!("Live2D renderer initialization failed: {e}"))?;
+        let transform = fit_model_matrix(runtime.meshes(), width.max(1), height.max(1))
+            .ok_or_else(|| "model contains no drawable geometry".to_string())?;
+
+        // Ensure the runtime has valid initial meshes before the first render.
+        runtime.update_meshes().ok_or_else(|| "model mesh initialization failed".to_string())?;
+
+        Ok(LoadedAvatar {
+            runtime,
+            animator,
+            textures,
+            renderer,
+            transform,
+        })
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0
+            || (self.config.width == width && self.config.height == height) {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+        if let Err(error) = self.avatar.renderer.resize(&self.device, width, height) {
+            warn!("[engine] renderer resize failed: {error}");
+        }
+        if let Some(transform) = fit_model_matrix(
+            self.avatar.runtime.meshes(),
+            width,
+            height,
+        ) {
+            self.avatar.transform = transform;
+        }
+    }
+
+    fn render_frame(&mut self, delta: f32) -> Result<(), String> {
+        if let Some(lip_sync) = self.avatar.animator.lip_sync.as_mut() {
+            lip_sync.set_level(LIP_SYNC_LEVEL.load(Ordering::Relaxed));
+        }
+        self.avatar.animator.update(&mut self.avatar.runtime, delta)
+            .ok_or_else(|| "model update failed".to_string())?;
+
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                self.surface.configure(&self.device, &self.config);
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err("surface validation failed".into());
+            }
+        };
+
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("VtuberDroid transparent model frame"),
+        });
+
+        // Clear the whole overlay to alpha=0. The model renderer then writes
+        // only its meshes and masks, leaving every other pixel transparent.
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("transparent-overlay-clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+
+        self.avatar.renderer.render(
+            &self.queue,
+            &mut encoder,
+            &self.avatar.runtime,
+            &self.avatar.textures,
+            &self.avatar.transform,
+            &view,
+            None,
+        ).map_err(|e| format!("model render failed: {e}"))?;
+
+        self.queue.submit([encoder.finish()]);
+        self.queue.present(frame);
+        Ok(())
+    }
+}
+
+fn fit_model_matrix(
+    meshes: &[mocari::moc3::Moc3DrawableMesh],
+    width: u32,
+    height: u32,
+) -> Option<Matrix44> {
+    let (mut min_x, mut min_y, mut max_x, mut max_y) =
+        (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for vertex in meshes.iter().flat_map(|mesh| mesh.vertices()) {
+        let position = vertex.position();
+        min_x = min_x.min(position[0]);
+        min_y = min_y.min(position[1]);
+        max_x = max_x.max(position[0]);
+        max_y = max_y.max(position[1]);
+    }
+    let model_width = max_x - min_x;
+    let model_height = max_y - min_y;
+    if !model_width.is_finite() || !model_height.is_finite()
+        || model_width <= 0.0 || model_height <= 0.0 {
+        return None;
+    }
+    let aspect = width as f32 / height.max(1) as f32;
+    let fit_y = 1.85 / model_height;
+    let fit_x = 1.85 * aspect / model_width;
+    let scale_y = fit_x.min(fit_y);
+    let scale_x = scale_y / aspect;
+    let center_x = (min_x + max_x) * 0.5;
+    let center_y = (min_y + max_y) * 0.5;
+    let mut matrix = Matrix44::identity();
+    matrix.scale(scale_x, scale_y);
+    matrix.translate(-center_x * scale_x, -center_y * scale_y);
+    Some(matrix)
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_run(
+    window_ptr: *mut c_void,
+    model_path: *const c_char,
+    width: u32,
+    height: u32,
+) {
+    RUNNING.store(true, Ordering::Release);
+    SURFACE_WIDTH.store(width.max(1), Ordering::Relaxed);
+    SURFACE_HEIGHT.store(height.max(1), Ordering::Relaxed);
+    let _ = android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("VtuberDroid"),
+    );
+
+    if window_ptr.is_null() || model_path.is_null() {
+        error!("[engine] invalid native window or model path");
+        RUNNING.store(false, Ordering::Release);
+        return;
+    }
+
+    let path = unsafe {
+        CStr::from_ptr(model_path).to_string_lossy().into_owned()
+    };
+    info!("[engine] starting model: {path}");
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut engine = pollster::block_on(Engine::new(
+            window_ptr,
+            width.max(1),
+            height.max(1),
+            Path::new(&path),
+        ))?;
+
+        let frame_interval = Duration::from_nanos(1_000_000_000 / TARGET_FPS);
+        while RUNNING.load(Ordering::Acquire) {
+            let frame_start = Instant::now();
+            let next_width = SURFACE_WIDTH.load(Ordering::Relaxed).max(1);
+            let next_height = SURFACE_HEIGHT.load(Ordering::Relaxed).max(1);
+            engine.resize(next_width, next_height);
+
+            let now = Instant::now();
+            let delta = now.duration_since(engine.last_frame).as_secs_f32()
+                .clamp(0.0, MAX_FRAME_DELTA);
+            engine.last_frame = now;
+
+            if let Err(error) = engine.render_frame(delta) {
+                error!("[engine] frame failed: {error}");
+                if error.contains("model render failed") || error.contains("model update failed") {
+                    break;
+                }
+            }
+
+            let elapsed = frame_start.elapsed();
+            if elapsed < frame_interval {
+                thread::sleep(frame_interval - elapsed);
+            }
+        }
+        Ok::<(), String>(())
+    }));
+
+    match result {
+        Ok(Ok(())) => info!("[engine] stopped"),
+        Ok(Err(message)) => error!("[engine] startup failed: {message}"),
+        Err(_) => error!("[engine] recovered from a rendering panic"),
+    }
+    RUNNING.store(false, Ordering::Release);
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_stop() {
+    RUNNING.store(false, Ordering::Release);
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_resize(width: u32, height: u32) {
+    SURFACE_WIDTH.store(width.max(1), Ordering::Relaxed);
+    SURFACE_HEIGHT.store(height.max(1), Ordering::Relaxed);
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_lip_sync(level: f32) {
+    if level.is_finite() {
+        LIP_SYNC_LEVEL.store(level.clamp(0.0, 1.0), Ordering::Relaxed);
+    }
+}
