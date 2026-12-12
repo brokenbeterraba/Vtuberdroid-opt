@@ -1,18 +1,34 @@
 # VtuberDroid Opt
 
-A lightweight Android Live2D overlay. The app uses native Android controls and a transparent SurfaceView; the model runtime and GPU renderer are native Rust/C++.
+A lightweight Android Live2D overlay with native Android controls, a transparent SurfaceView, a Rust/C++ model runtime and persistent crash diagnostics.
 
 ## Current implementation
 
-- Native Android control interface (no Compose, Flutter, Unity, or WebView).
-- Floating SurfaceView overlay with drag, scaling, and touch-through mode.
-- Mocari 0.4.3 (MIT) loads Cubism-compatible model3 JSON, MOC3 geometry, textures, motions, physics and pose sidecars.
-- Vulkan/wgpu renders model geometry, clipping masks and blend modes. The overlay surface is cleared to transparent before model drawing.
-- Mocari ModelAnimator evaluates the model's physics, starts an idle/first available motion, and provides eye-blink, breath and lip-sync controllers.
+- Native Android controls and WindowManager floating overlay.
+- Mocari 0.4.3 (MIT) loads Cubism-compatible model3 JSON, MOC3 geometry, textures, motions, expressions and physics.
+- wgpu 30 runs with the **OpenGL ES (GL) backend only** on Android. The engine explicitly requests GL and does not initialize Vulkan.
+- Transparent overlay surface: clear alpha to zero, then draw model geometry.
+- Mocari ModelAnimator evaluates model physics, starts an idle/first available motion, and provides eye-blink, breath and lip-sync controllers.
 - Microphone RMS is passed to the model's LipSync controller.
-- Camera capture uses a small YUV stream and discards stale frames. Facial landmark tracking is not connected yet.
-- PNG textures are downsampled to at most 1024 px per side, with an aggregate decoded texture memory budget of 32 MiB.
-- The library lists model3 JSON entry points only; textures, motions and physics files stay grouped inside their model directory.
+- Camera2 uses a low-resolution YUV stream and drops stale frames. Camera callbacks are guarded against stale sessions.
+- Render lifecycle uses a generation counter so an old native render session cannot be restarted accidentally by a new session.
+- PNG textures are downsampled to at most 1024 px per side, with a total decoded texture memory budget of 32 MiB.
+- The library displays one item per model3 JSON; texture/motion/physics sidecars are not listed as separate avatars.
+
+## Crash and diagnostic logs
+
+The app writes diagnostics to:
+
+```
+/storage/emulated/0/vtuberdroid/logs/
+  latest.log
+  session-YYYYMMDD-HHMMSS.log
+  logcat-latest.txt
+```
+
+The main screen includes **Salvar diagnóstico / logs**. It captures recent Android `main` and `crash` logcat buffers, while Java exceptions, service lifecycle, camera callbacks, JNI, OpenGL adapter/surface information and Rust errors are logged. A Java uncaught-exception handler records Java crashes. Native SIGSEGV cannot be caught by that handler, so the app captures Android's crash log buffer at the next startup.
+
+If shared storage is not yet writable, logs temporarily fall back to the app-specific files directory. The logger retries the shared path after storage permission is granted.
 
 ## Model folder
 
@@ -22,7 +38,7 @@ Create:
 /storage/emulated/0/vtuberdroid/
 ```
 
-Place each model folder beneath this directory. The model3 JSON is the library entry point, and its referenced MOC3, texture, physics, pose, motion and expression files must remain at the relative paths declared by that JSON.
+Keep each model folder intact. The model3 JSON is the entry point and its referenced MOC3, texture, physics, pose, motion and expression files must remain at the relative paths declared by that JSON.
 
 Example:
 
@@ -38,16 +54,16 @@ vtuberdroid/
       idle.motion3.json
 ```
 
-The scanner displays one item for each model3 JSON. It does not display texture PNGs as separate characters.
-
-On Android, grant storage read/write permission to access this shared folder. No model assets are bundled with the project; use only models you are licensed to use.
+No model assets are bundled with this repository. Use models you are licensed to use.
 
 ## Build
 
-GitHub Actions compiles the Rust engine for arm64-v8a, then builds the Android APK. Open the Actions tab and download the artifact named VtuberDroid-Opt-debug.
+GitHub Actions compiles the Rust engine for arm64-v8a, then assembles the Android APK. Open Actions and download the artifact named `VtuberDroid-Opt-debug`.
 
-The native renderer currently requires Vulkan and Android API 24 or later. The CI result proves successful compilation and APK packaging, not real-device rendering for every model/GPU.
+The OpenGL ES backend needs a compatible GLES 3.0+ driver. Vulkan is not selected or used by the current Android engine. Android API 24 is the minimum; arm64-v8a is the packaged ABI.
+
+CI success verifies compilation and APK packaging, not runtime behavior on every device. Test overlay alpha and EGL/GL behavior on physical devices.
 
 ## Engineering notes
 
-See [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md) for the exact integrated dependencies, memory limits and known gaps.
+See [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md) for the exact dependencies, memory limits, diagnostic paths and known gaps.
