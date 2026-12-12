@@ -69,7 +69,7 @@ GitHub Actions compiles the Rust engine for arm64-v8a, then assembles the Androi
 
 The Face Landmarker emits facial action coefficients, not a semantic emotion label. The app maps brow-down, eye-squint and mouth-frown coefficients to standard Cubism parameters; the visible result depends on whether the selected Live2D model actually defines those parameters. Gaze similarly requires ParamEyeBallX/ParamEyeBallY. The model is not expected to infer every emotion reliably under all lighting and camera conditions.
 
-The OpenGL ES backend needs a compatible GLES 3.0+ driver. Vulkan is not selected or used by the current Android engine. Android API 24 is the minimum; arm64-v8a is the packaged ABI.
+The OpenGL ES backend needs a compatible GLES 3.0+ driver. Vulkan is not selected or used by the current Android engine. Android API 28 (Android 9) is the minimum for MediaPipe Tasks 1.2.3; arm64-v8a is the packaged ABI.
 
 CI success verifies compilation and APK packaging, not runtime behavior on every device. Test overlay alpha and EGL/GL behavior on physical devices.
 
