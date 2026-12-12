@@ -5,7 +5,7 @@ use std::{
     ptr::NonNull,
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicF32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -17,14 +17,14 @@ use mocari::{
     Breath, EyeBlink, LipSync, ModelAnimator, MotionManager, MotionPlayer, MotionPriority,
     assets::{AssetSource, load_model_runtime_from_source},
     core::Matrix44,
-    motion::{load_motion, load_motion_player},
+    motion::{load_motion},
     render::wgpu::{WgpuLive2dRenderer, WgpuModelRenderer, WgpuTexture, preferred_surface_format},
 };
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static SURFACE_WIDTH: AtomicU32 = AtomicU32::new(220);
 static SURFACE_HEIGHT: AtomicU32 = AtomicU32::new(260);
-static LIP_SYNC_LEVEL: AtomicF32 = AtomicF32::new(0.0);
+static LIP_SYNC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 
 const TARGET_FPS: u64 = 24;
 const MAX_TEXTURE_SIDE: u32 = 1024;
@@ -101,7 +101,7 @@ impl MobileAssets {
 impl AssetSource for MobileAssets {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let bytes = std::fs::read(path)?;
-        if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png")) {
+        if path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("png")) {
             self.resize_png(path, bytes)
         } else {
             Ok(bytes)
@@ -211,6 +211,7 @@ impl Engine {
             present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: 2,
             alpha_mode,
+            color_space: wgpu::SurfaceColorSpace::Srgb,
             view_formats: vec![],
         };
         surface.configure(&device, &config);
@@ -287,9 +288,10 @@ impl Engine {
             .or_else(|| runtime.model().motions().iter().find(|(_, motions)| !motions.is_empty()))
         {
             if let Some(reference) = references.first() {
-                if let Ok(mut player) = load_motion_player(&model_dir, reference) {
+                if let Ok(motion) = load_motion(model_dir.join(reference.file())) {
                     // Most exported idle motions are intended to loop.
-                    player.set_looping(true);
+                    let mut player = MotionPlayer::with_looping(motion, true);
+                    player.apply_reference(reference);
                     let _ = animator.motions.play(player, MotionPriority::Idle);
                 }
             }
@@ -336,7 +338,7 @@ impl Engine {
 
     fn render_frame(&mut self, delta: f32) -> Result<(), String> {
         if let Some(lip_sync) = self.avatar.animator.lip_sync.as_mut() {
-            lip_sync.set_level(LIP_SYNC_LEVEL.load(Ordering::Relaxed));
+            lip_sync.set_level(f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed)));
         }
         self.avatar.animator.update(&mut self.avatar.runtime, delta)
             .ok_or_else(|| "model update failed".to_string())?;
@@ -515,6 +517,6 @@ pub extern "C" fn vtuber_engine_resize(width: u32, height: u32) {
 #[no_mangle]
 pub extern "C" fn vtuber_engine_set_lip_sync(level: f32) {
     if level.is_finite() {
-        LIP_SYNC_LEVEL.store(level.clamp(0.0, 1.0), Ordering::Relaxed);
+        LIP_SYNC_LEVEL_BITS.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 }
