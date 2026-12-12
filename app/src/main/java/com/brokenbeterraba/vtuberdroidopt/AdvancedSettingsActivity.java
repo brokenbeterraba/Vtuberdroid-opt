@@ -51,7 +51,7 @@ public final class AdvancedSettingsActivity extends Activity {
 
         addNote(root, "Sensibilidade do rastreamento facial");
         addSeek(root, "Movimento da cabeça", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
-        addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 150, "%");
+        addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 165, "%");
         addSeek(root, "Abertura da boca", AppSettings.SENSITIVITY_MOUTH, 50, 250, 150, "%");
         addSeek(root, "Direção do olhar", AppSettings.SENSITIVITY_GAZE, 50, 250, 135, "%");
         addSeek(root, "Expressões (sobrancelhas, sorriso e olhos)", AppSettings.SENSITIVITY_EXPRESSION, 50, 250, 160, "%");
