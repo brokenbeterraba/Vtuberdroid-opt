@@ -663,11 +663,17 @@ public final class OverlayService extends Service {
         Range<Integer>[] ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
         if (ranges == null || ranges.length == 0) return new Range<>(15, 15);
         Range<Integer> best = ranges[0];
-        int bestDistance = Integer.MAX_VALUE;
+        int bestScore = Integer.MAX_VALUE;
         for (Range<Integer> range : ranges) {
-            int distance = Math.abs(range.getUpper() - requested);
-            if (range.getLower() <= requested && range.getUpper() >= requested) distance = 0;
-            if (distance < bestDistance) { bestDistance = distance; best = range; }
+            int score;
+            if (range.getLower() == requested && range.getUpper() == requested) {
+                score = 0; // Prefer a fixed exact rate when the camera advertises it.
+            } else if (range.getUpper() <= requested) {
+                score = 10 + requested - range.getUpper();
+            } else {
+                score = 100 + range.getUpper() - requested;
+            }
+            if (score < bestScore) { bestScore = score; best = range; }
         }
         return best;
     }
