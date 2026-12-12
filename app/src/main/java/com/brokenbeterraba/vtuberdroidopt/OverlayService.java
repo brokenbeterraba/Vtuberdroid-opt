@@ -104,11 +104,13 @@ public final class OverlayService extends Service {
 
         String action = intent.getAction();
         if (ACTION_START.equals(action)) {
-            if (intent.hasExtra(EXTRA_MODEL)) {
-                selectedModelPath = intent.getStringExtra(EXTRA_MODEL);
-            }
+            String requestedModel = intent.getStringExtra(EXTRA_MODEL);
+            boolean modelChanged = requestedModel != null
+                    && !requestedModel.equals(selectedModelPath);
+            if (requestedModel != null) selectedModelPath = requestedModel;
             ensureOverlay();
-            startRenderEngineIfReady();
+            if (modelChanged) restartRenderEngine();
+            else startRenderEngineIfReady();
         } else if (ACTION_STOP.equals(action)) {
             stopMedia();
             removeOverlay();
