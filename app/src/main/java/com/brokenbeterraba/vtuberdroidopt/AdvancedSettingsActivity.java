@@ -1,0 +1,144 @@
+package com.brokenbeterraba.vtuberdroidopt;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.ArrayAdapter;
+import android.widget.TextView;
+import android.widget.Toast;
+
+public final class AdvancedSettingsActivity extends Activity {
+    private android.content.SharedPreferences prefs;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        prefs = AppSettings.prefs(this);
+        int pad = dp(16);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(pad, pad, pad, pad);
+        root.setBackgroundColor(Color.rgb(248,247,250));
+        scroll.addView(root);
+
+        TextView title = new TextView(this);
+        title.setText("Configurações avançadas");
+        title.setTextSize(23);
+        title.setTextColor(Color.rgb(38,31,46));
+        root.addView(title);
+        addNote(root, "Ajustes são aplicados à próxima inicialização da captura. Use valores menores em aparelhos quad-core modestos.");
+
+        addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
+                AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
+        addSpinner(root, "Resolução da captura facial", new String[]{"160 × 120 (mínimo)", "320 × 240 (recomendado)", "640 × 480", "1280 × 720 (pesado)"},
+                AppSettings.CAMERA_SIZE, new String[]{"160x120","320x240","640x480","1280x720"}, "320x240");
+        addSpinner(root, "FPS da câmera", new String[]{"10 FPS (econômico)", "15 FPS (recomendado)", "24 FPS", "30 FPS (pesado)"},
+                AppSettings.CAMERA_FPS, new String[]{"10","15","24","30"}, "15");
+        addSpinner(root, "Lado máximo das texturas do modelo", new String[]{"256 px", "512 px (recomendado)", "1024 px", "2048 px (pesado)"},
+                AppSettings.TEXTURE_SIDE, new String[]{"256","512","1024","2048"}, "512");
+        addSpinner(root, "Orçamento de memória para texturas", new String[]{"12 MB", "24 MB (econômico)", "32 MB", "48 MB", "64 MB (alto)"},
+                AppSettings.TEXTURE_BUDGET, new String[]{"12","24","32","48","64"}, "24");
+
+        addNote(root, "Sensibilidade do rastreamento facial");
+        addSeek(root, "Movimento da cabeça", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
+        addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 150, "%");
+        addSeek(root, "Abertura da boca", AppSettings.SENSITIVITY_MOUTH, 50, 250, 160, "%");
+        addSeek(root, "Suavização do movimento", AppSettings.SMOOTHING, 0, 95, 65, "%");
+
+        addSpinner(root, "Recalibração automática", new String[]{
+                "Fixo — não recalibrar automaticamente",
+                "A cada 2 segundos", "A cada 5 segundos",
+                "A cada 10 segundos", "Somente quando perder o rosto"},
+                AppSettings.RECENTER_PROFILE,
+                new String[]{"fixed","2","5","10","lost"}, "lost");
+        CheckBox recenter = new CheckBox(this);
+        recenter.setText("Recentrar quando o rosto sair do enquadramento");
+        recenter.setTextColor(Color.DKGRAY);
+        recenter.setChecked(AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true));
+        root.addView(recenter);
+
+        Button save = new Button(this);
+        save.setText("Salvar configurações");
+        save.setAllCaps(false);
+        save.setOnClickListener(v -> {
+            prefs.edit().putBoolean(AppSettings.AUTO_RECENTER_LOST, recenter.isChecked()).apply();
+            Intent update = new Intent(this, OverlayService.class);
+            update.setAction(OverlayService.ACTION_CONFIG);
+            startServiceCompat(update);
+            Toast.makeText(this, "Configurações salvas.", Toast.LENGTH_SHORT).show();
+            finish();
+        });
+        root.addView(save);
+        setContentView(scroll);
+    }
+
+    private void addNote(LinearLayout root, String text) {
+        TextView note = new TextView(this);
+        note.setText(text);
+        note.setTextSize(12);
+        note.setTextColor(Color.DKGRAY);
+        note.setPadding(0, dp(8), 0, dp(8));
+        root.addView(note);
+    }
+
+    private void addSpinner(LinearLayout root, String label, String[] labels,
+                            String key, String[] values, String fallback) {
+        TextView text = new TextView(this);
+        text.setText(label);
+        text.setTextColor(Color.rgb(45,40,50));
+        text.setTextSize(14);
+        text.setPadding(0, dp(10), 0, dp(2));
+        root.addView(text);
+        Spinner spinner = new Spinner(this);
+        spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
+        String current = prefs.getString(key, fallback);
+        int selected = 0;
+        for (int i=0;i<values.length;i++) if (values[i].equals(current)) selected=i;
+        spinner.setSelection(selected);
+        root.addView(spinner);
+        spinner.setTag(key);
+        spinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            boolean first = true;
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, android.view.View v, int pos, long id) {
+                if (!first) prefs.edit().putString(key, values[pos]).apply();
+                first = false;
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p) { }
+        });
+    }
+
+    private void addSeek(LinearLayout root, String label, String key, int min, int max, int fallback, String suffix) {
+        TextView value = new TextView(this);
+        value.setText(label + ": " + prefs.getInt(key, fallback) + suffix);
+        value.setTextColor(Color.DKGRAY);
+        value.setPadding(0, dp(10), 0, 0);
+        root.addView(value);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(max-min);
+        bar.setProgress(Math.max(0, Math.min(max-min, prefs.getInt(key, fallback)-min)));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar b, int p, boolean user) {
+                int n=min+p;
+                value.setText(label + ": " + n + suffix);
+                prefs.edit().putInt(key,n).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar b) { }
+            @Override public void onStopTrackingTouch(SeekBar b) { }
+        });
+        root.addView(bar);
+    }
+
+    private void startServiceCompat(Intent i) {
+        if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+        else startService(i);
+    }
+    private int dp(float v) { return (int)(v*getResources().getDisplayMetrics().density+0.5f); }
+}
