@@ -41,6 +41,7 @@ import android.util.Log;
 import com.google.mediapipe.framework.image.BitmapImageBuilder;
 import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.components.containers.Category;
+import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
 import com.google.mediapipe.tasks.core.BaseOptions;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
@@ -59,6 +60,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -1324,10 +1326,19 @@ public final class OverlayService extends Service {
         float blinkRight = score(blend, "eyeBlinkRight");
         float squintLeft = expressionScore(blend, "eyeSquintLeft");
         float squintRight = expressionScore(blend, "eyeSquintRight");
+        float blinkLeftAdjusted = blinkLeft;
+        float blinkRightAdjusted = blinkRight;
+        if (AppSettings.bool(this, AppSettings.EYE_GEOMETRY_CORRECTION, true)) {
+            List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
+            float leftEar = eyeAspectRatio(landmarks, 362, 385, 387, 263, 373, 380);
+            float rightEar = eyeAspectRatio(landmarks, 33, 160, 158, 133, 153, 144);
+            blinkLeftAdjusted = correctBlinkByEyeGeometry(blinkLeft, leftEar);
+            blinkRightAdjusted = correctBlinkByEyeGeometry(blinkRight, rightEar);
+        }
         // Squint is an eye-smile channel, not a blink. Mixing it into EyeOpen
         // made smiling close the eyes even when the user was not blinking.
-        float leftEyeOpen = clamp(1.0f - blinkLeft * blinkGain, 0.0f, 1.0f);
-        float rightEyeOpen = clamp(1.0f - blinkRight * blinkGain, 0.0f, 1.0f);
+        float leftEyeOpen = clamp(1.0f - blinkLeftAdjusted * blinkGain, 0.0f, 1.0f);
+        float rightEyeOpen = clamp(1.0f - blinkRightAdjusted * blinkGain, 0.0f, 1.0f);
         // Preserve independent winks when facing forward. When the head turns
         // and one eyelid becomes occluded, borrow the more reliable open eye.
         if (AppSettings.linkBlinkWhenTurned(this)) {
@@ -1387,11 +1398,43 @@ public final class OverlayService extends Service {
         if (now - lastFaceDiagnosticsTimestamp >= 1500L) {
             lastFaceDiagnosticsTimestamp = now;
             VtuberLog.i("FaceTrack", String.format(java.util.Locale.US,
-                    "pose=(%.1f,%.1f,%.1f) gaze=(%.2f,%.2f) blink=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
+                    "pose=(%.1f,%.1f,%.1f) gaze=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
                     yaw, pitch, roll, gazeX, gazeY, blinkLeft, blinkRight,
+                    blinkLeftAdjusted, blinkRightAdjusted,
                     mouthOpen, smile, frown, mouthPress, noseSneer, browLeft, browRight,
                     squintLeft, squintRight, expressionBaselineReady ? "ready" : "calibrating"));
         }
+    }
+
+    private float eyeAspectRatio(List<NormalizedLandmark> points,
+                                 int outer, int upperOuter, int upperInner,
+                                 int inner, int lowerInner, int lowerOuter) {
+        if (points == null || points.size() <= Math.max(Math.max(outer, upperOuter),
+                Math.max(Math.max(upperInner, inner), Math.max(lowerInner, lowerOuter)))) {
+            return -1.0f;
+        }
+        float horizontal = landmarkDistance(points.get(outer), points.get(inner));
+        if (horizontal < 0.0001f) return -1.0f;
+        float verticalA = landmarkDistance(points.get(upperOuter), points.get(lowerOuter));
+        float verticalB = landmarkDistance(points.get(upperInner), points.get(lowerInner));
+        return (verticalA + verticalB) / (2.0f * horizontal);
+    }
+
+    private float landmarkDistance(NormalizedLandmark a, NormalizedLandmark b) {
+        float dx = a.x() - b.x();
+        float dy = a.y() - b.y();
+        return (float) Math.sqrt(dx * dx + dy * dy);
+    }
+
+    private float correctBlinkByEyeGeometry(float blinkScore, float ear) {
+        if (!Float.isFinite(ear) || ear < 0.0f) return blinkScore;
+        // A wide-open eye (high eye-aspect ratio) contradicts a strong blink
+        // classifier score. Attenuate only the contradictory portion; when
+        // the eyelid is actually closing, keep MediaPipe's blendshape intact.
+        float openness = clamp((ear - 0.10f) / 0.18f, 0.0f, 1.0f);
+        if (openness <= 0.72f) return blinkScore;
+        float keep = clamp((1.0f - openness) / 0.28f, 0.0f, 1.0f);
+        return blinkScore * keep;
     }
 
     private void updateExpressionNeutralBaseline(Map<String, Float> blend) {
