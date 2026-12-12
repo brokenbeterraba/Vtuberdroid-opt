@@ -492,6 +492,7 @@ public final class OverlayService extends Service {
             if (cameraDesiredEnabled && cameraThread == null) startCameraCapture();
             if (AppSettings.bool(this, AppSettings.MIC_ENABLED, false) && !micRunning) startMicrophone();
         } else if (ACTION_STOP.equals(action) || ACTION_EXIT.equals(action)) {
+            boolean fullExit = ACTION_EXIT.equals(action);
             touchCaptureRequested = false;
             stopTouchCapture();
             cameraDesiredEnabled = false;
@@ -501,6 +502,11 @@ public final class OverlayService extends Service {
             stopMedia();
             removeOverlay();
             stopForeground(true);
+            if (fullExit) {
+                Intent complete = new Intent("com.brokenbeterraba.vtuberdroidopt.SHUTDOWN_COMPLETE");
+                complete.setPackage(getPackageName());
+                sendBroadcast(complete);
+            }
             stopSelf();
             return START_NOT_STICKY;
         } else if (ACTION_TOUCH_CAPTURE_START.equals(action)) {
@@ -542,7 +548,7 @@ public final class OverlayService extends Service {
             cameraDesiredEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
             AppSettings.prefs(this).edit().putBoolean(AppSettings.CAMERA_ENABLED, cameraDesiredEnabled).apply();
             if (cameraDesiredEnabled) requestCameraRestart("Reinício solicitado pelo usuário", true);
-            else stopCameraCapture();
+            else new Thread(this::stopCameraCapture, "vt-camera-stop").start();
         } else if (ACTION_MIC.equals(action)) {
             boolean enabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
             AppSettings.prefs(this).edit().putBoolean(AppSettings.MIC_ENABLED, enabled).apply();
@@ -1188,8 +1194,10 @@ public final class OverlayService extends Service {
                 if (cameraGeneration != token) return;
             }
             VtuberLog.w("Camera", "Camera session failed; scheduling orderly teardown");
-            stopCameraCapture();
-            scheduleCameraRecovery("A sessão Camera2 foi encerrada por erro");
+            new Thread(() -> {
+                stopCameraCapture();
+                scheduleCameraRecovery("A sessão Camera2 foi encerrada por erro");
+            }, "vt-camera-failure-stop").start();
         });
     }
 
