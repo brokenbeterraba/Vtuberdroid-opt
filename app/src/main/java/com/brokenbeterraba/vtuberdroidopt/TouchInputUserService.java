@@ -13,8 +13,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Runs in Shizuku's ADB (shell UID) process. It reads kernel touch events
- * only; it never injects input and never stores touch coordinates.
+ * Runs with Shizuku's granted identity (ADB shell UID 2000 on non-root ADB).
+ * It reads kernel touch events only; it never injects input or stores coordinates.
  */
 public final class TouchInputUserService extends ITouchDebugService.Stub {
     private static final String TAG = "VtuberTouchADB";
