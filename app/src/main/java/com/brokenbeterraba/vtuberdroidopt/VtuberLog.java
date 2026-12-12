@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class VtuberLog {
     private static final String TAG = "VtuberDroid";
-    private static final long MAX_LOG_BYTES = 2L * 1024L * 1024L;
+    private static final long MAX_LOG_BYTES = 8L * 1024L * 1024L;
     private static final Object LOCK = new Object();
 
     private static Context appContext;

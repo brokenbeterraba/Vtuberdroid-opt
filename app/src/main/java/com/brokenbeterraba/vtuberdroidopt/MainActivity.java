@@ -2,7 +2,9 @@ package com.brokenbeterraba.vtuberdroidopt;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
@@ -10,8 +12,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
@@ -23,12 +27,15 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final int REQ_STORAGE = 10;
     private static final int REQ_CAMERA = 11;
     private static final int REQ_MIC = 12;
     private static final int REQ_OVERLAY = 13;
+    private static final int REQ_MODEL_JSON = 14;
     private static final String ROOT_PATH = "/storage/emulated/0/vtuberdroid";
     private static final int MAX_MODELS = 200;
     private static final int MAX_SCAN_DEPTH = 7;
@@ -41,6 +48,7 @@ public final class MainActivity extends Activity {
     private Switch touchGazeSwitch;
     private String selectedModelPath;
     private android.content.BroadcastReceiver cameraStatusReceiver;
+    private android.content.BroadcastReceiver shutdownReceiver;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -85,22 +93,35 @@ public final class MainActivity extends Activity {
         subtitle.setTextColor(Color.DKGRAY);
         root.addView(subtitle);
 
-        Button advanced = button("Configurações avançadas • câmera, texturas e rastreamento");
+        LinearLayout navigation = new LinearLayout(this);
+        navigation.setOrientation(LinearLayout.HORIZONTAL);
+        Button principalTab = button("Principal");
+        principalTab.setEnabled(false);
+        navigation.addView(principalTab, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
+        Button advanced = button("Avançada");
         advanced.setOnClickListener(v ->
                 startActivity(new Intent(this, AdvancedSettingsActivity.class)));
-        root.addView(advanced);
+        navigation.addView(advanced, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
+        root.addView(navigation);
 
         Button start = button("Iniciar personagem flutuante");
         start.setOnClickListener(v -> startOverlay());
         root.addView(start);
 
         Button stop = button("Parar overlay e captura");
-        stop.setOnClickListener(v -> sendService(OverlayService.ACTION_STOP));
+        stop.setOnClickListener(v -> {
+            if (cameraSwitch != null) cameraSwitch.setChecked(false);
+            if (micSwitch != null) micSwitch.setChecked(false);
+            sendService(OverlayService.ACTION_STOP);
+        });
         root.addView(stop);
 
         cameraSwitch = new Switch(this);
-        cameraSwitch.setText("Ativar / reiniciar FaceTrack — rosto neutro por 1 segundo ao ligar");
+        cameraSwitch.setText("Câmera / FaceTrack — reinicia e verifica a sessão");
         cameraSwitch.setTextColor(Color.BLACK);
+        cameraSwitch.setChecked(AppSettings.bool(this, AppSettings.CAMERA_ENABLED, false));
         cameraSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (checked && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                 cameraSwitch.setChecked(false);
@@ -110,6 +131,10 @@ public final class MainActivity extends Activity {
             sendBoolean(OverlayService.ACTION_CAMERA, checked);
         });
         root.addView(cameraSwitch);
+
+        Button calibrate = button("Calibrar FaceTrack agora (olhar neutro por 1 segundo)");
+        calibrate.setOnClickListener(v -> sendService(OverlayService.ACTION_CALIBRATE));
+        root.addView(calibrate);
 
         Button restartCamera = button("Reiniciar câmera agora");
         restartCamera.setOnClickListener(v -> {
@@ -125,6 +150,7 @@ public final class MainActivity extends Activity {
         micSwitch = new Switch(this);
         micSwitch.setText("Microfone (lip sync por volume)");
         micSwitch.setTextColor(Color.BLACK);
+        micSwitch.setChecked(AppSettings.bool(this, AppSettings.MIC_ENABLED, false));
         micSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (checked && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 micSwitch.setChecked(false);
@@ -165,7 +191,7 @@ public final class MainActivity extends Activity {
                 startActivity(new Intent(this, TouchDebugActivity.class)));
         root.addView(touchDebug);
         TextView touchNote = new TextView(this);
-        touchNote.setText("A captura é opcional e só começa quando você solicitar na tela de depuração. Android 11 ou superior: use Depuração sem fio com Shizuku. Android 10: exige iniciar Shizuku por ADB via computador/USB.");
+        touchNote.setText("A captura é opcional. Depois de iniciada, continua mesmo se você sair da tela de depuração; para encerrar, use Parar captura ADB.");
         touchNote.setTextSize(12);
         touchNote.setTextColor(Color.DKGRAY);
         root.addView(touchNote);
@@ -200,6 +226,10 @@ public final class MainActivity extends Activity {
         reload.setOnClickListener(v -> refreshModels());
         root.addView(reload);
 
+        Button chooseJson = button("Selecionar arquivo JSON do modelo (.model3.json)");
+        chooseJson.setOnClickListener(v -> chooseModelJson());
+        root.addView(chooseJson);
+
         Button exportLogs = button("Salvar diagnóstico / logs");
         exportLogs.setOnClickListener(v -> {
             VtuberLog.i("MainActivity", "User requested diagnostic export");
@@ -232,10 +262,18 @@ public final class MainActivity extends Activity {
         foot.setPadding(0, dp(16), 0, dp(8));
         root.addView(foot);
 
+        Button exit = button("Sair e encerrar todos os processos");
+        exit.setOnClickListener(v -> exitApplication());
+        root.addView(exit);
+
         setContentView(scroll);
     }
 
     @Override protected void onDestroy() {
+        if (shutdownReceiver != null) {
+            try { unregisterReceiver(shutdownReceiver); } catch (RuntimeException ignored) { }
+            shutdownReceiver = null;
+        }
         if (cameraStatusReceiver != null) {
             try { unregisterReceiver(cameraStatusReceiver); } catch (RuntimeException ignored) { }
             cameraStatusReceiver = null;
@@ -248,6 +286,160 @@ public final class MainActivity extends Activity {
         b.setText(text);
         b.setAllCaps(false);
         return b;
+    }
+
+
+    private void selectModel(File modelFile, String label) {
+        selectedModelPath = modelFile.getAbsolutePath();
+        status.setText("Selecionado: " + label + "\\nToque em Iniciar personagem flutuante.");
+    }
+
+    private void showModelMenu(View anchor, File modelFile, String label) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Selecionar este modelo").setOnMenuItemClickListener(item -> {
+            selectModel(modelFile, label);
+            return true;
+        });
+        menu.getMenu().add("Ver JSON, expressões, motions e physics").setOnMenuItemClickListener(item -> {
+            showModelComponents(modelFile);
+            return true;
+        });
+        menu.getMenu().add("Selecionar outro arquivo .model3.json…").setOnMenuItemClickListener(item -> {
+            chooseModelJson();
+            return true;
+        });
+        menu.getMenu().add("Copiar caminho do modelo").setOnMenuItemClickListener(item -> {
+            android.content.ClipboardManager clipboard =
+                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Model3 JSON",
+                    modelFile.getAbsolutePath()));
+            Toast.makeText(this, "Caminho copiado.", Toast.LENGTH_SHORT).show();
+            return true;
+        });
+        menu.show();
+    }
+
+    private void showModelComponents(File modelFile) {
+        try {
+            StringBuilder source = new StringBuilder();
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(modelFile))) {
+                String line;
+                while ((line = reader.readLine()) != null) source.append(line);
+            }
+            JSONObject root = new JSONObject(source.toString());
+            JSONObject refs = root.optJSONObject("FileReferences");
+            if (refs == null) throw new IllegalArgumentException("FileReferences não existe neste JSON.");
+            StringBuilder details = new StringBuilder();
+            details.append("Model: ").append(modelFile.getAbsolutePath()).append("\\n\\n");
+            appendModelRef(details, "MOC", refs.optString("Moc", ""));
+            appendModelRef(details, "Physics", refs.optString("Physics", ""));
+            appendModelRef(details, "Pose", refs.optString("Pose", ""));
+            appendModelRef(details, "UserData", refs.optString("UserData", ""));
+            JSONArray textures = refs.optJSONArray("Textures");
+            if (textures != null) {
+                details.append("\\nTexturas:\\n");
+                for (int i = 0; i < textures.length(); i++) details.append(" • ").append(textures.optString(i)).append("\\n");
+            }
+            JSONArray expressions = refs.optJSONArray("Expressions");
+            if (expressions != null) {
+                details.append("\\nExpressões JSON:\\n");
+                for (int i = 0; i < expressions.length(); i++) {
+                    JSONObject expression = expressions.optJSONObject(i);
+                    if (expression != null) details.append(" • ")
+                            .append(expression.optString("Name", "expressão"))
+                            .append(" → ").append(expression.optString("File", ""))
+                            .append("\\n");
+                }
+            }
+            JSONObject motions = refs.optJSONObject("Motions");
+            if (motions != null) {
+                details.append("\\nMotions:\\n");
+                java.util.Iterator<String> groups = motions.keys();
+                while (groups.hasNext()) {
+                    String group = groups.next();
+                    JSONArray entries = motions.optJSONArray(group);
+                    if (entries == null) continue;
+                    details.append(group).append(":\\n");
+                    for (int i = 0; i < entries.length(); i++) {
+                        JSONObject motion = entries.optJSONObject(i);
+                        if (motion != null) details.append(" • ")
+                                .append(motion.optString("File", ""))
+                                .append("\\n");
+                    }
+                }
+            }
+            new AlertDialog.Builder(this).setTitle("Componentes do modelo")
+                    .setMessage(details.toString()).setPositiveButton("Fechar", null).show();
+        } catch (Exception error) {
+            new AlertDialog.Builder(this).setTitle("Não foi possível ler o JSON")
+                    .setMessage(error.getMessage()).setPositiveButton("OK", null).show();
+        }
+    }
+
+    private void appendModelRef(StringBuilder out, String label, String value) {
+        if (value != null && !value.isEmpty()) out.append(label).append(": ").append(value).append("\\n");
+    }
+
+    private void chooseModelJson() {
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        pick.addCategory(Intent.CATEGORY_OPENABLE);
+        pick.setType("*/*");
+        pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain"});
+        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(pick, REQ_MODEL_JSON);
+    }
+
+    private void handleSelectedModelJson(Uri uri) {
+        try {
+            String path = null;
+            if ("file".equalsIgnoreCase(uri.getScheme())) path = uri.getPath();
+            if (path == null && android.provider.DocumentsContract.isDocumentUri(this, uri)
+                    && "com.android.externalstorage.documents".equals(uri.getAuthority())) {
+                String documentId = android.provider.DocumentsContract.getDocumentId(uri);
+                String[] parts = documentId.split(":", 2);
+                if (parts.length == 2 && "primary".equalsIgnoreCase(parts[0])) {
+                    path = new File(android.os.Environment.getExternalStorageDirectory(), parts[1]).getAbsolutePath();
+                }
+            }
+            if (path == null) {
+                Toast.makeText(this, "Escolha o JSON no armazenamento compartilhado para manter os arquivos relativos.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            File selected = new File(path);
+            if (!selected.isFile() || !selected.getName().toLowerCase().endsWith(".model3.json")) {
+                Toast.makeText(this, "Selecione o arquivo de entrada .model3.json, não um expression/physics JSON isolado.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            selectedModelPath = selected.getAbsolutePath();
+            status.setText("Modelo selecionado pelo seletor: " + selectedModelPath
+                    + "\\nMantenha todos os arquivos referenciados na estrutura relativa original.");
+            Toast.makeText(this, "Arquivo model3.json selecionado.", Toast.LENGTH_SHORT).show();
+        } catch (Exception error) {
+            Toast.makeText(this, "Falha ao abrir o JSON: " + error.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void exitApplication() {
+        VtuberLog.i("MainActivity", "User requested full application shutdown");
+        shutdownReceiver = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(android.content.Context context, Intent intent) {
+                if (shutdownReceiver != null) {
+                    try { unregisterReceiver(shutdownReceiver); } catch (RuntimeException ignored) { }
+                    shutdownReceiver = null;
+                }
+                finishAffinity();
+                android.os.Process.killProcess(android.os.Process.myPid());
+            }
+        };
+        IntentFilter filter = new IntentFilter("com.brokenbeterraba.vtuberdroidopt.SHUTDOWN_COMPLETE");
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(shutdownReceiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(shutdownReceiver, filter);
+        }
+        Intent exit = new Intent(this, OverlayService.class);
+        exit.setAction(OverlayService.ACTION_EXIT);
+        startServiceCompat(exit);
     }
 
     private void startOverlay() {
@@ -341,16 +533,18 @@ public final class MainActivity extends Activity {
             String relative = relativePath(root, modelFile.getParentFile());
             String label = relative.isEmpty() || relative.equals(displayName)
                     ? displayName : displayName + "  •  " + relative;
+            LinearLayout modelRow = new LinearLayout(this);
+            modelRow.setOrientation(LinearLayout.HORIZONTAL);
             Button item = button(label);
             item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            item.setOnClickListener(v -> {
-                selectedModelPath = modelFile.getAbsolutePath();
-                status.setText("Selecionado: " + label + "\nToque em Iniciar personagem flutuante.");
-                for (int i = 0; i < modelList.getChildCount(); i++) {
-                    modelList.getChildAt(i).setAlpha(modelList.getChildAt(i) == item ? 1.0f : 0.78f);
-                }
-            });
-            modelList.addView(item);
+            item.setOnClickListener(v -> selectModel(modelFile, label));
+            modelRow.addView(item, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
+            Button more = button("⋮");
+            more.setOnClickListener(v -> showModelMenu(more, modelFile, label));
+            modelRow.addView(more, new LinearLayout.LayoutParams(dp(52),
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+            modelList.addView(modelRow);
         }
     }
 
@@ -440,6 +634,10 @@ public final class MainActivity extends Activity {
             VtuberLog.initialize(this);
             VtuberLog.i("MainActivity", "Storage permission result returned");
             refreshModels();
+        }
+        if (requestCode == REQ_MODEL_JSON && resultCode == RESULT_OK && data != null
+                && data.getData() != null) {
+            handleSelectedModelJson(data.getData());
         }
     }
 

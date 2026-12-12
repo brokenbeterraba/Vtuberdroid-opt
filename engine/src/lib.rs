@@ -142,6 +142,10 @@ struct LoadedAvatar {
     renderer: WgpuModelRenderer,
     transform: Matrix44,
     face_parameter_indices: [Option<usize>; 14],
+    body_parameter_indices: [Option<usize>; 3],
+    body_spring: [f32; 3],
+    body_velocity: [f32; 3],
+    model_physics_loaded: bool,
 }
 
 struct Engine {
@@ -299,6 +303,7 @@ impl Engine {
             .ok_or_else(|| "model path has no parent directory".to_string())?;
 
         let mut runtime = loaded.runtime().clone();
+        let mut model_physics_loaded = false;
         if let Some(physics_file) = runtime.model().physics() {
             let physics_path = model_dir.join(physics_file);
             match fs::read_to_string(&physics_path)
@@ -307,6 +312,7 @@ impl Engine {
                     .map_err(|error| format!("invalid physics3.json: {error}"))) {
                 Ok(physics) => {
                     runtime.set_physics(physics);
+                    model_physics_loaded = true;
                     info!("[engine] Cubism physics loaded: {}", physics_path.display());
                 }
                 Err(error) => warn!("[engine] Cubism physics disabled: {error}"),
@@ -374,6 +380,14 @@ impl Engine {
             "ParamEyeLSmile", "ParamEyeRSmile", "ParamCheek",
         ];
         let face_parameter_indices = face_parameter_ids.map(|id| runtime.parameter_index(id));
+        let body_parameter_ids = ["ParamBodyAngleX", "ParamBodyAngleY", "ParamBodyAngleZ"];
+        let body_parameter_indices = body_parameter_ids.map(|id| runtime.parameter_index(id));
+        for (id, index) in body_parameter_ids.iter().zip(body_parameter_indices.iter()) {
+            match index {
+                Some(position) => info!("[Physics] Generic body inertia mapped {} to parameter {}", id, position),
+                None => info!("[Physics] Model has no {}; generic body inertia will skip this axis", id),
+            }
+        }
         for (id, index) in face_parameter_ids.iter().zip(face_parameter_indices.iter()) {
             match index {
                 Some(position) => info!("[FaceTrack] Cubism parameter {} mapped to index {}", id, position),
@@ -393,6 +407,10 @@ impl Engine {
             renderer,
             transform,
             face_parameter_indices,
+            body_parameter_indices,
+            body_spring: [0.0; 3],
+            body_velocity: [0.0; 3],
+            model_physics_loaded,
         })
     }
 
@@ -487,9 +505,37 @@ impl Engine {
                 self.avatar.runtime.set_parameter_by_index(*parameter_index, value);
             }
         }
-        // Apply model-authored Cubism physics after head/face parameters are set.
-        // Hair, accessories and other rigged parts now react to head movement.
+        // Apply model-authored Cubism physics when the model includes physics3.json.
         self.avatar.runtime.apply_physics(delta);
+
+        // Fallback body inertia for models without a physics3.json. This does
+        // not invent hair rigging: it drives the standard body-angle parameters
+        // when the model exposes them, adding a small damped lag behind head motion.
+        let dt = delta.clamp(0.001, 0.05);
+        let body_targets = if face_active {
+            [
+                (self.smoothed_face[0] * 0.12).clamp(-8.0, 8.0),
+                (self.smoothed_face[1] * 0.10).clamp(-7.0, 7.0),
+                (self.smoothed_face[2] * -0.10).clamp(-7.0, 7.0),
+            ]
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        if !self.avatar.model_physics_loaded {
+        for axis in 0..3 {
+            let acceleration = (body_targets[axis] - self.avatar.body_spring[axis]) * 30.0
+                - self.avatar.body_velocity[axis] * 9.0;
+            self.avatar.body_velocity[axis] += acceleration * dt;
+            self.avatar.body_spring[axis] =
+                (self.avatar.body_spring[axis] + self.avatar.body_velocity[axis] * dt)
+                    .clamp(-10.0, 10.0);
+            if let Some(parameter_index) = self.avatar.body_parameter_indices[axis] {
+                self.avatar.runtime.set_parameter_by_index(
+                    parameter_index, self.avatar.body_spring[axis]);
+            }
+        }
+        }
+
         self.avatar.runtime.update_meshes()
             .ok_or_else(|| "face tracking mesh update failed".to_string())?;
 
