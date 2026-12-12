@@ -15,6 +15,7 @@ Last updated: 2026-12-12
 - AudioRecord: 16 kHz, mono, PCM 16-bit; normalized RMS level is sent to LipSync.
 - Camera2: front/back selection, configurable YUV_420_888 resolution and target FPS, ImageReader maxImages=2, acquireLatestImage(). Actual resolution/FPS are chosen from device-advertised capabilities.
 - ML Kit Face Detection: FAST mode, landmarks + contours + eye classification, one detection task in flight, image closed on task completion. Head Euler angles are baseline-relative; eye-open probabilities and upper/lower lip contour gap drive Cubism parameters.
+- The render loop has a configurable 10–30 FPS cap (default 24 FPS). Camera FPS ranges prefer an exact fixed range when the device advertises one.
 - Face parameters cross JNI as seven scalar floats only. Rust applies them on the render thread, with configurable exponential smoothing, so camera image buffers never enter the GPU renderer.
 - Recalibration profiles: fixed, every 2/5/10 seconds, or after face loss. The checkbox controls recentering after face loss. Advanced sliders adjust head, blink and mouth sensitivity.
 - The model library scans only model3 JSON entry points; referenced textures/motions/physics remain sidecar assets.
