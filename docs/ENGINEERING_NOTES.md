@@ -16,6 +16,14 @@ Last updated: 2026-12-12
 - Camera2: front camera, YUV_420_888 stream closest to 320x240, ImageReader maxImages=2, acquireLatestImage(), immediate close, target FPS capped at 15 where available.
 - The model library scans only model3 JSON entry points; referenced textures/motions/physics remain sidecar assets.
 
+## Native engine loading / SONAME
+
+- The previous device log proved that `libvtuberdroid_bridge.so` tried to load the Rust engine from the GitHub runner's absolute build path. The floating window and Camera2 worked, but `System.loadLibrary("vtuberdroid_bridge")` failed before JNI or model loading; therefore the blank overlay was not a model-rendering or alpha-composition failure in that test.
+- The Rust engine build now receives `-Wl,-soname,libvtuberdroid_engine.so`; CMake declares the same `IMPORTED_SONAME` for its imported shared library.
+- Java loads `vtuberdroid_engine` first and then `vtuberdroid_bridge`.
+- CI verifies the engine SONAME, checks that the bridge DT_NEEDED entry is the basename `libvtuberdroid_engine.so`, checks that both libraries are present in the APK under `lib/arm64-v8a/`, and rejects runner absolute paths in the bridge dynamic section.
+- Overlay creation is refused with an explicit message if either native library cannot load, rather than showing a blank floating window.
+
 ## Crash diagnostics
 
 Persistent logs are written to:
