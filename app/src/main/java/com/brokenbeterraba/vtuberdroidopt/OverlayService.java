@@ -681,7 +681,7 @@ public final class OverlayService extends Service {
     private int getCameraRotationDegrees(CameraCharacteristics characteristics) {
         int rotation = 0;
         try {
-            int display = getWindowManager().getDefaultDisplay().getRotation();
+            int display = windowManager.getDefaultDisplay().getRotation();
             switch (display) {
                 case Surface.ROTATION_90: rotation = 90; break;
                 case Surface.ROTATION_180: rotation = 180; break;
