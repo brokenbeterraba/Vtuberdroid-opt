@@ -1,0 +1,50 @@
+package com.brokenbeterraba.vtuberdroidopt;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+public final class AppSettings {
+    private static final String PREFS = "vtuberdroid_advanced";
+    public static final String CAMERA_FACING = "camera_facing";
+    public static final String CAMERA_SIZE = "camera_size";
+    public static final String CAMERA_FPS = "camera_fps";
+    public static final String TEXTURE_SIDE = "texture_side";
+    public static final String TEXTURE_BUDGET = "texture_budget";
+    public static final String SENSITIVITY_HEAD = "sensitivity_head";
+    public static final String SENSITIVITY_BLINK = "sensitivity_blink";
+    public static final String SENSITIVITY_MOUTH = "sensitivity_mouth";
+    public static final String SMOOTHING = "smoothing";
+    public static final String RECENTER_PROFILE = "recenter_profile";
+    public static final String AUTO_RECENTER_LOST = "auto_recenter_lost";
+
+    private AppSettings() { }
+    public static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+    public static String string(Context c, String key, String fallback) {
+        return prefs(c).getString(key, fallback);
+    }
+    public static int integer(Context c, String key, int fallback) {
+        return prefs(c).getInt(key, fallback);
+    }
+    public static boolean bool(Context c, String key, boolean fallback) {
+        return prefs(c).getBoolean(key, fallback);
+    }
+    public static int cameraWidth(Context c) {
+        String[] parts = string(c, CAMERA_SIZE, "320x240").split("x");
+        try { return Math.max(160, Integer.parseInt(parts[0])); }
+        catch (Exception ignored) { return 320; }
+    }
+    public static int cameraHeight(Context c) {
+        String[] parts = string(c, CAMERA_SIZE, "320x240").split("x");
+        try { return Math.max(120, Integer.parseInt(parts[1])); }
+        catch (Exception ignored) { return 240; }
+    }
+    public static int cameraFps(Context c) { return integer(c, CAMERA_FPS, 15); }
+    public static int textureSide(Context c) { return integer(c, TEXTURE_SIDE, 512); }
+    public static int textureBudget(Context c) { return integer(c, TEXTURE_BUDGET, 24); }
+    public static float headSensitivity(Context c) { return integer(c, SENSITIVITY_HEAD, 150) / 100.0f; }
+    public static float blinkSensitivity(Context c) { return integer(c, SENSITIVITY_BLINK, 150) / 100.0f; }
+    public static float mouthSensitivity(Context c) { return integer(c, SENSITIVITY_MOUTH, 160) / 100.0f; }
+    public static float smoothing(Context c) { return integer(c, SMOOTHING, 65) / 100.0f; }
+}
