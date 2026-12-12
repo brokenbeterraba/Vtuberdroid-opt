@@ -300,7 +300,7 @@ public final class OverlayService extends Service {
         final int width = Math.max(1, surfaceView.getWidth());
         final int height = Math.max(1, surfaceView.getHeight());
         final Surface nativeSurface = surface;
-        if (nativeLoaded) nativeSetTextureConfig(AppSettings.textureSide(this), AppSettings.textureBudget(this));
+        if (nativeLoaded) nativeSetTextureConfig(AppSettings.textureSide(this), AppSettings.textureBudget(this), AppSettings.renderFps(this));
         renderThread = new Thread(() -> {
             VtuberLog.i("Renderer", "Starting OpenGL ES renderer for " + modelPath
                     + " at " + width + "x" + height);
