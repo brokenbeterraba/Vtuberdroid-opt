@@ -5,6 +5,7 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -101,6 +102,20 @@ public final class TouchDebugActivity extends Activity {
         Shizuku.addBinderDeadListener(binderDeadListener);
         Shizuku.addRequestPermissionResultListener(permissionResultListener);
         refreshConnectionStatus();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (startRequested && touchService != null) {
+            try {
+                int rotation = getWindowManager().getDefaultDisplay().getRotation();
+                setStatus("Orientação alterada. Atualizando a leitura de coordenadas…");
+                touchService.startCapture(touchCallback, rotation);
+            } catch (Exception error) {
+                setStatus("Falha ao atualizar a orientação da captura: " + error.getMessage());
+            }
+        }
     }
 
     private void buildUi() {
