@@ -1,13 +1,13 @@
 package com.brokenbeterraba.vtuberdroidopt;
 
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -27,6 +27,8 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
 
     private final Object lock = new Object();
     private volatile boolean running;
+    private volatile long captureGeneration;
+    private volatile Process inspectProcess;
     private volatile Process captureProcess;
     private volatile Thread captureThread;
     private volatile ITouchDebugCallback callback;
@@ -45,12 +47,16 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
     @Override
     public void startCapture(ITouchDebugCallback cb, int rotation) {
         stopCaptureInternal();
-        callback = cb;
-        displayRotation = rotation;
-        running = true;
-        Thread worker = new Thread(this::captureLoop, "VtuberTouchGetevent");
-        captureThread = worker;
-        worker.start();
+        final long token;
+        synchronized (lock) {
+            callback = cb;
+            displayRotation = rotation;
+            running = true;
+            token = ++captureGeneration;
+            Thread worker = new Thread(() -> captureLoop(token), "VtuberTouchGetevent");
+            captureThread = worker;
+            worker.start();
+        }
     }
 
     @Override
@@ -59,21 +65,27 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
         report("STOPPED", "Leitura dos toques interrompida.");
     }
 
-    private void captureLoop() {
+    private boolean isCurrent(long token) {
+        return running && captureGeneration == token;
+    }
+
+    private void captureLoop(long token) {
+        Process process = null;
         try {
-            report("SCANNING", "Procurando o digitalizador da tela via getevent -lp…");
-            TouchDevice device = findTouchDevice();
+            report(token, "SCANNING", "Procurando o digitalizador da tela via getevent -lp…");
+            TouchDevice device = findTouchDevice(token);
+            if (!isCurrent(token)) return;
             if (device == null) {
-                report("ERROR", "Nenhum dispositivo de toque com eixos X/Y foi encontrado ou o ADB não pode ler /dev/input.");
+                report(token, "ERROR", "Nenhum dispositivo de toque com eixos X/Y foi encontrado ou o ADB não pode ler /dev/input.");
                 return;
             }
-            report("DEVICE", "Digitalizador: " + device.path + " • X " + device.minX + "–" + device.maxX
+            report(token, "DEVICE", "Digitalizador: " + device.path + " • X " + device.minX + "–" + device.maxX
                     + " • Y " + device.minY + "–" + device.maxY + ". Iniciando fluxo ao vivo…");
 
-            Process process = new ProcessBuilder("getevent", "-lt", device.path)
+            process = new ProcessBuilder("/system/bin/getevent", "-lt", device.path)
                     .redirectErrorStream(true).start();
             synchronized (lock) {
-                if (!running) {
+                if (!isCurrent(token)) {
                     process.destroy();
                     return;
                 }
@@ -81,11 +93,12 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
             }
 
             long rawX = 0L, rawY = 0L;
+            long lastEmitAt = 0L;
             boolean hasX = false, hasY = false;
             boolean fingerDown = false;
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                 String line;
-                while (running && (line = reader.readLine()) != null) {
+                while (isCurrent(token) && (line = reader.readLine()) != null) {
                     Matcher event = EVENT.matcher(line);
                     if (event.find()) {
                         String code = event.group(1);
@@ -103,40 +116,53 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
                     }
 
                     if (line.contains("SYN_REPORT") && hasX && hasY) {
+                        long now = SystemClock.elapsedRealtime();
+                        if (now - lastEmitAt < 33L) continue; // cap Binder traffic at about 30 updates/second
+                        lastEmitAt = now;
                         float nx = normalize(rawX, device.minX, device.maxX);
                         float ny = normalize(rawY, device.minY, device.maxY);
                         float[] rotated = rotate(nx, ny, displayRotation);
                         float gazeX = clamp(rotated[0] * 2.0f - 1.0f);
                         float gazeY = clamp(1.0f - rotated[1] * 2.0f);
-                        emitTouch(gazeX, gazeY, fingerDown);
+                        emitTouch(token, gazeX, gazeY, fingerDown);
                     }
                 }
             }
-            if (running) report("STOPPED", "O fluxo getevent foi encerrado pelo sistema.");
+            if (isCurrent(token)) report(token, "STOPPED", "O fluxo getevent foi encerrado pelo sistema.");
         } catch (SecurityException error) {
-            report("ERROR", "Permissão negada ao ler eventos de entrada. Confirme que Shizuku foi iniciado como ADB (UID 2000).");
+            report(token, "ERROR", "Permissão negada ao ler eventos de entrada. Confirme que Shizuku foi iniciado como ADB (UID 2000).");
         } catch (Throwable error) {
-            report("ERROR", "Falha na captura ADB: " + error.getClass().getSimpleName()
+            report(token, "ERROR", "Falha na captura ADB: " + error.getClass().getSimpleName()
                     + (error.getMessage() == null ? "" : " — " + error.getMessage()));
             Log.e(TAG, "Touch input capture failed", error);
         } finally {
             synchronized (lock) {
-                Process process = captureProcess;
-                captureProcess = null;
+                if (captureProcess == process) captureProcess = null;
                 if (process != null) process.destroy();
-                if (captureThread == Thread.currentThread()) captureThread = null;
-                running = false;
+                if (captureGeneration == token) {
+                    running = false;
+                    if (captureThread == Thread.currentThread()) captureThread = null;
+                }
             }
         }
     }
 
-    private TouchDevice findTouchDevice() throws IOException, InterruptedException {
-        Process inspect = new ProcessBuilder("getevent", "-lp").redirectErrorStream(true).start();
+    private TouchDevice findTouchDevice(long token) throws IOException, InterruptedException {
+        Process inspect = new ProcessBuilder("/system/bin/getevent", "-lp")
+                .redirectErrorStream(true).start();
+        synchronized (lock) {
+            if (!isCurrent(token)) {
+                inspect.destroy();
+                return null;
+            }
+            inspectProcess = inspect;
+        }
+
         Map<String, TouchDevice> devices = new LinkedHashMap<>();
         TouchDevice current = null;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(inspect.getInputStream()))) {
             String line;
-            while ((line = reader.readLine()) != null) {
+            while (isCurrent(token) && (line = reader.readLine()) != null) {
                 Matcher header = DEVICE_HEADER.matcher(line.trim());
                 if (header.find()) {
                     current = devices.get(header.group(1));
@@ -165,9 +191,13 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
                 }
             }
         } finally {
+            synchronized (lock) {
+                if (inspectProcess == inspect) inspectProcess = null;
+            }
             if (inspect.isAlive()) inspect.destroy();
         }
         inspect.waitFor();
+        if (!isCurrent(token)) return null;
         for (TouchDevice device : devices.values()) {
             if (device.multiTouch() && device.usable()) return device;
         }
@@ -178,8 +208,12 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
     }
 
     private void stopCaptureInternal() {
-        running = false;
         synchronized (lock) {
+            running = false;
+            ++captureGeneration;
+            Process inspect = inspectProcess;
+            inspectProcess = null;
+            if (inspect != null) inspect.destroy();
             Process process = captureProcess;
             captureProcess = null;
             if (process != null) process.destroy();
@@ -189,15 +223,22 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
         }
     }
 
-    private void emitTouch(float x, float y, boolean down) {
+    private void emitTouch(long token, float x, float y, boolean down) {
         ITouchDebugCallback cb = callback;
-        if (!running || cb == null) return;
+        if (!isCurrent(token) || cb == null) return;
         try {
             cb.onTouch(x, y, down);
         } catch (RemoteException error) {
             Log.w(TAG, "Touch callback disconnected", error);
             stopCaptureInternal();
         }
+    }
+
+    private void report(long token, String state, String detail) {
+        ITouchDebugCallback cb = callback;
+        if (!isCurrent(token) || cb == null) return;
+        try { cb.onStatus(state, detail); }
+        catch (RemoteException error) { Log.w(TAG, "Status callback disconnected", error); }
     }
 
     private void report(String state, String detail) {
@@ -234,10 +275,5 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
         stopCaptureInternal();
         callback = null;
         System.exit(0);
-    }
-
-    @Override
-    public void exit() {
-        destroy();
     }
 }
