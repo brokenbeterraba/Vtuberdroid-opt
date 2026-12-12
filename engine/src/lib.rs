@@ -349,13 +349,20 @@ impl Engine {
             .map_err(|e| format!("Live2D renderer initialization failed: {e}"))?;
         // Resolve standard Cubism parameter IDs once; the hot render loop uses
         // cached integer indices instead of repeated string lookups.
-        let face_parameter_indices = [
+        let face_parameter_ids = [
             "ParamAngleX", "ParamAngleY", "ParamAngleZ",
             "ParamEyeBallX", "ParamEyeBallY",
             "ParamEyeLOpen", "ParamEyeROpen", "ParamMouthOpenY",
             "ParamMouthForm", "ParamBrowLY", "ParamBrowRY",
             "ParamEyeLSmile", "ParamEyeRSmile", "ParamCheek",
-        ].map(|id| runtime.parameter_index(id));
+        ];
+        let face_parameter_indices = face_parameter_ids.map(|id| runtime.parameter_index(id));
+        for (id, index) in face_parameter_ids.iter().zip(face_parameter_indices.iter()) {
+            match index {
+                Some(position) => info!("[FaceTrack] Cubism parameter {} mapped to index {}", id, position),
+                None => warn!("[FaceTrack] Model does not expose {}; that tracking channel will be unavailable", id),
+            }
+        }
         let transform = fit_model_matrix(runtime.meshes(), width.max(1), height.max(1))
             .ok_or_else(|| "model contains no drawable geometry".to_string())?;
 
