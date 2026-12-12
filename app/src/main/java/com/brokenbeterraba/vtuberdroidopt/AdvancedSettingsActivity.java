@@ -64,6 +64,11 @@ public final class AdvancedSettingsActivity extends Activity {
                 AppSettings.RECENTER_PROFILE,
                 new String[]{"fixed","2","5","10","lost"}, "lost");
         addNote(root, "Correção de piscada assimétrica");
+        CheckBox eyeGeometry = new CheckBox(this);
+        eyeGeometry.setText("Validar piscadas pela geometria das pálpebras");
+        eyeGeometry.setTextColor(Color.DKGRAY);
+        eyeGeometry.setChecked(AppSettings.bool(this, AppSettings.EYE_GEOMETRY_CORRECTION, true));
+        root.addView(eyeGeometry);
         CheckBox linkBlink = new CheckBox(this);
         linkBlink.setText("Vincular os olhos quando o rosto estiver virado");
         linkBlink.setTextColor(Color.DKGRAY);
@@ -94,7 +99,8 @@ public final class AdvancedSettingsActivity extends Activity {
         save.setOnClickListener(v -> {
             prefs.edit().putBoolean(AppSettings.AUTO_RECENTER_LOST, recenter.isChecked())
                     .putBoolean(AppSettings.HEAD_ROLL_ENABLED, headRoll.isChecked())
-                    .putBoolean(AppSettings.LINK_BLINK_WHEN_TURNED, linkBlink.isChecked()).apply();
+                    .putBoolean(AppSettings.LINK_BLINK_WHEN_TURNED, linkBlink.isChecked())
+                    .putBoolean(AppSettings.EYE_GEOMETRY_CORRECTION, eyeGeometry.isChecked()).apply();
             Intent update = new Intent(this, OverlayService.class);
             update.setAction(OverlayService.ACTION_CONFIG);
             startServiceCompat(update);
