@@ -54,7 +54,7 @@ public final class MainActivity extends Activity {
                 if (status == null) return;
                 String state = intent.getStringExtra("state");
                 String detail = intent.getStringExtra("detail");
-                status.setText("Câmera: " + (state == null ? "—" : state) + "\\n"
+                status.setText("Câmera: " + (state == null ? "—" : state) + "\n"
                         + (detail == null ? "Sem detalhes" : detail));
             }
         };
