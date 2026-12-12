@@ -224,19 +224,27 @@ public final class OverlayService extends Service {
         };
         registerComponentCallbacks(orientationCallbacks);
         createNotificationChannel();
+        touchGazeEnabled = getSharedPreferences("vtuberdroid_touch", MODE_PRIVATE)
+                .getBoolean("gaze_enabled", false);
         touchGazeReceiver = new android.content.BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
-                if (!ACTION_TOUCH_GAZE.equals(intent.getAction())) return;
-                float x = intent.getFloatExtra("gaze_x", 0.0f);
-                float y = intent.getFloatExtra("gaze_y", 0.0f);
                 synchronized (faceTrackingLock) {
-                    touchGazeX = Math.max(-1.0f, Math.min(1.0f, x));
-                    touchGazeY = Math.max(-1.0f, Math.min(1.0f, y));
+                    if (ACTION_TOUCH_GAZE.equals(intent.getAction())) {
+                        float x = intent.getFloatExtra("gaze_x", 0.0f);
+                        float y = intent.getFloatExtra("gaze_y", 0.0f);
+                        touchGazeX = Math.max(-1.0f, Math.min(1.0f, x));
+                        touchGazeY = Math.max(-1.0f, Math.min(1.0f, y));
+                    } else if (ACTION_TOUCH_GAZE_ENABLED.equals(intent.getAction())) {
+                        touchGazeEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
+                    }
                     publishFaceTrackingLocked();
                 }
             }
         };
-        registerReceiver(touchGazeReceiver, new android.content.IntentFilter(ACTION_TOUCH_GAZE));
+        android.content.IntentFilter touchFilter = new android.content.IntentFilter();
+        touchFilter.addAction(ACTION_TOUCH_GAZE);
+        touchFilter.addAction(ACTION_TOUCH_GAZE_ENABLED);
+        registerReceiver(touchGazeReceiver, touchFilter);
     }
 
     @Override
