@@ -34,12 +34,12 @@ public final class AdvancedSettingsActivity extends Activity {
         title.setTextSize(23);
         title.setTextColor(Color.rgb(38,31,46));
         root.addView(title);
-        addNote(root, "Ajustes são aplicados à próxima inicialização da captura. Use valores menores em aparelhos quad-core modestos.");
+        addNote(root, "Captura facial a 640 × 480 e 15 FPS é o padrão equilibrado. A detecção de expressões usa rastreamento facial local; valores menores reduzem o custo em aparelhos modestos.");
 
         addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
-        addSpinner(root, "Resolução da captura facial", new String[]{"160 × 120 (mínimo)", "320 × 240 (recomendado)", "640 × 480", "1280 × 720 (pesado)"},
-                AppSettings.CAMERA_SIZE, new String[]{"160x120","320x240","640x480","1280x720"}, "320x240");
+        addSpinner(root, "Resolução da captura facial", new String[]{"160 × 120 (econômico)", "320 × 240", "640 × 480 (recomendado)", "1280 × 720 (limitado a 640 × 480)"},
+                AppSettings.CAMERA_SIZE, new String[]{"160x120","320x240","640x480","1280x720"}, "640x480");
         addSpinner(root, "FPS da câmera", new String[]{"10 FPS (econômico)", "15 FPS (recomendado)", "24 FPS", "30 FPS (pesado)"},
                 AppSettings.CAMERA_FPS, new String[]{"10","15","24","30"}, "15");
         addSpinner(root, "FPS do renderizador Live2D", new String[]{"12 FPS (máxima economia)", "15 FPS", "20 FPS (econômico)", "24 FPS (padrão)", "30 FPS (mais fluido)"},
@@ -52,8 +52,10 @@ public final class AdvancedSettingsActivity extends Activity {
         addNote(root, "Sensibilidade do rastreamento facial");
         addSeek(root, "Movimento da cabeça", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
         addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 150, "%");
-        addSeek(root, "Abertura da boca", AppSettings.SENSITIVITY_MOUTH, 50, 250, 160, "%");
-        addSeek(root, "Suavização do movimento", AppSettings.SMOOTHING, 0, 95, 65, "%");
+        addSeek(root, "Abertura da boca", AppSettings.SENSITIVITY_MOUTH, 50, 250, 150, "%");
+        addSeek(root, "Direção do olhar", AppSettings.SENSITIVITY_GAZE, 50, 250, 135, "%");
+        addSeek(root, "Expressões (sobrancelhas, sorriso e olhos)", AppSettings.SENSITIVITY_EXPRESSION, 50, 250, 160, "%");
+        addSeek(root, "Suavização do movimento", AppSettings.SMOOTHING, 0, 95, 40, "%");
 
         addSpinner(root, "Recalibração automática", new String[]{
                 "Fixo — não recalibrar automaticamente",
