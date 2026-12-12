@@ -72,6 +72,11 @@ public final class MainActivity extends Activity {
         subtitle.setTextColor(Color.DKGRAY);
         root.addView(subtitle);
 
+        Button advanced = button("Configurações avançadas • câmera, texturas e rastreamento");
+        advanced.setOnClickListener(v ->
+                startActivity(new Intent(this, AdvancedSettingsActivity.class)));
+        root.addView(advanced);
+
         Button start = button("Iniciar personagem flutuante");
         start.setOnClickListener(v -> startOverlay());
         root.addView(start);
