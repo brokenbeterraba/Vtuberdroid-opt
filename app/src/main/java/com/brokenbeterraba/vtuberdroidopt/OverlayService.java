@@ -249,6 +249,116 @@ public final class OverlayService extends Service {
         }
     }
 
+    private void publishTouchStatus(String state, String detail) {
+        Intent status = new Intent("com.brokenbeterraba.vtuberdroidopt.TOUCH_STATUS");
+        status.setPackage(getPackageName());
+        status.putExtra("state", state);
+        status.putExtra("detail", detail);
+        sendBroadcast(status);
+        VtuberLog.i("TouchGaze", state + ": " + detail);
+    }
+
+    private void startTouchCapture() {
+        touchCaptureRequested = true;
+        try {
+            if (!Shizuku.pingBinder()) {
+                publishTouchStatus("SHIZUKU_OFFLINE",
+                        "Inicie o Shizuku pela Depuração sem fio e tente novamente.");
+                return;
+            }
+            if (Shizuku.getVersion() < 13) {
+                publishTouchStatus("SHIZUKU_OLD", "Atualize o Shizuku para a versão 13 ou superior.");
+                return;
+            }
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                publishTouchStatus("PERMISSION_REQUIRED",
+                        "Autorize o VtuberDroid no Shizuku e inicie a captura novamente.");
+                return;
+            }
+            if (touchInputService != null) {
+                startRemoteTouchCapture();
+                return;
+            }
+            if (touchServiceBindRequested) {
+                publishTouchStatus("CONNECTING", "A conexão persistente com o leitor ADB já está iniciando.");
+                return;
+            }
+            publishTouchStatus("CONNECTING", "Iniciando o leitor ADB no serviço persistente da sobreposição…");
+            Shizuku.bindUserService(touchUserServiceArgs, touchServiceConnection);
+            touchServiceBindRequested = true;
+        } catch (Throwable error) {
+            touchCaptureRequested = false;
+            touchServiceBindRequested = false;
+            publishTouchStatus("ERROR", "Falha ao iniciar Shizuku: "
+                    + error.getClass().getSimpleName() + " — " + String.valueOf(error.getMessage()));
+            VtuberLog.e("TouchGaze", "Could not bind persistent Shizuku touch reader", error);
+        }
+    }
+
+    private void startRemoteTouchCapture() {
+        ITouchDebugService remote = touchInputService;
+        if (!touchCaptureRequested || remote == null) return;
+        try {
+            int rotation = windowManager.getDefaultDisplay().getRotation();
+            remote.startCapture(touchInputCallback, rotation);
+            publishTouchStatus("STARTING", "Captura ativa fora da tela de depuração; aguardando eventos do digitalizador.");
+        } catch (Throwable error) {
+            touchCaptureRequested = false;
+            publishTouchStatus("ERROR", "Não foi possível iniciar getevent: " + error.getMessage());
+            VtuberLog.e("TouchGaze", "Remote touch capture start failed", error);
+        }
+    }
+
+    private void stopTouchCapture() {
+        touchCaptureRequested = false;
+        ITouchDebugService remote = touchInputService;
+        if (remote != null) {
+            try { remote.stopCapture(); } catch (Throwable error) {
+                VtuberLog.w("TouchGaze", "Remote stopCapture failed: " + error);
+            }
+        }
+        if (touchServiceBindRequested && Shizuku.pingBinder()) {
+            try {
+                Shizuku.unbindUserService(touchUserServiceArgs, touchServiceConnection, true);
+            } catch (Throwable error) {
+                VtuberLog.w("TouchGaze", "Could not unbind Shizuku user service: " + error);
+            }
+        }
+        touchInputService = null;
+        touchServiceBindRequested = false;
+        publishTouchStatus("STOPPED", "Captura de toque interrompida; o leitor ADB foi encerrado.");
+    }
+
+    private void requestCameraRestart(String reason, boolean resetAttempts) {
+        if (resetAttempts) cameraRecoveryAttempts = 0;
+        if (!cameraDesiredEnabled || cameraRestartPending) return;
+        cameraRestartPending = true;
+        publishCameraStatus("RESTARTING", reason + ". Encerrando a sessão antiga antes de abrir outra.");
+        Thread teardown = new Thread(() -> {
+            stopCameraCapture();
+            new Handler(Looper.getMainLooper()).post(() -> {
+                cameraRestartPending = false;
+                if (cameraDesiredEnabled) startCameraCapture();
+            });
+        }, "vt-camera-restart");
+        teardown.setPriority(Thread.NORM_PRIORITY);
+        teardown.start();
+    }
+
+    private void scheduleCameraRecovery(String reason) {
+        if (!cameraDesiredEnabled || cameraRestartPending || cameraRecoveryAttempts >= MAX_CAMERA_RECOVERY_ATTEMPTS) {
+            if (cameraRecoveryAttempts >= MAX_CAMERA_RECOVERY_ATTEMPTS) {
+                publishCameraStatus("RECOVERY_FAILED",
+                        "A recuperação automática atingiu o limite. Desative e ative o FaceTrack manualmente.");
+            }
+            return;
+        }
+        cameraRecoveryAttempts++;
+        publishCameraStatus("RECOVERING", reason + ". Tentativa automática "
+                + cameraRecoveryAttempts + " de " + MAX_CAMERA_RECOVERY_ATTEMPTS + ".");
+        cameraHealthHandler.postDelayed(() -> requestCameraRestart(reason, false), 900L);
+    }
+
     private void publishCameraStatus(String state, String detail) {
         Intent status = new Intent("com.brokenbeterraba.vtuberdroidopt.CAMERA_STATUS");
         status.setPackage(getPackageName());
@@ -1042,6 +1152,7 @@ public final class OverlayService extends Service {
             }
             VtuberLog.w("Camera", "Camera session failed; scheduling orderly teardown");
             stopCameraCapture();
+            scheduleCameraRecovery("A sessão Camera2 foi encerrada por erro");
         });
     }
 
@@ -1097,6 +1208,8 @@ public final class OverlayService extends Service {
                         && AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true)
                         && faceBaselineReady) {
                     faceBaselineReady = false;
+                    poseCalibrationFrames = 0;
+                    poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
                     neutralBlendshapeBaseline.clear();
                     neutralCalibrationFrames = 0;
                     expressionBaselineReady = false;
