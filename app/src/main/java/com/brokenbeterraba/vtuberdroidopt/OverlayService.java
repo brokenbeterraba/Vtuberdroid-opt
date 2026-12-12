@@ -28,8 +28,12 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.util.Range;
 import android.util.Size;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
 
@@ -49,13 +53,27 @@ public final class OverlayService extends Service {
     static final String EXTRA_SCALE = "scale";
     static final String EXTRA_ENABLED = "enabled";
 
+    private static final String TAG = "VtuberDroid";
     private static final String CHANNEL_ID = "vtuberdroid_overlay";
     private static final int NOTIFICATION_ID = 4107;
 
+    static {
+        System.loadLibrary("vtuberdroid_bridge");
+    }
+
+    private native void nativeRun(Surface surface, String modelPath, int width, int height);
+    private native void nativeStop();
+    private native void nativeResize(int width, int height);
+    private native void nativeSetLipSync(float level);
+
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
-    private AvatarOverlayView avatarView;
+    private SurfaceView surfaceView;
+    private SurfaceHolder.Callback surfaceCallback;
+    private Thread renderThread;
+    private String selectedModelPath;
     private boolean touchThrough;
+    private boolean overlayAdded;
     private float scale = 1.0f;
     private float dragX;
     private float dragY;
@@ -86,8 +104,11 @@ public final class OverlayService extends Service {
 
         String action = intent.getAction();
         if (ACTION_START.equals(action)) {
+            if (intent.hasExtra(EXTRA_MODEL)) {
+                selectedModelPath = intent.getStringExtra(EXTRA_MODEL);
+            }
             ensureOverlay();
-            if (intent.hasExtra(EXTRA_MODEL)) setModel(intent.getStringExtra(EXTRA_MODEL));
+            startRenderEngineIfReady();
         } else if (ACTION_STOP.equals(action)) {
             stopMedia();
             removeOverlay();
@@ -95,14 +116,16 @@ public final class OverlayService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         } else if (ACTION_SCALE.equals(action)) {
-            scale = intent.getFloatExtra(EXTRA_SCALE, 1.0f);
+            scale = Math.max(0.5f, Math.min(2.0f,
+                    intent.getFloatExtra(EXTRA_SCALE, 1.0f)));
             updateOverlaySize();
         } else if (ACTION_TOUCH.equals(action)) {
             touchThrough = intent.getBooleanExtra(EXTRA_ENABLED, false);
             updateTouchFlags();
         } else if (ACTION_MODEL.equals(action)) {
+            selectedModelPath = intent.getStringExtra(EXTRA_MODEL);
             ensureOverlay();
-            setModel(intent.getStringExtra(EXTRA_MODEL));
+            restartRenderEngine();
         } else if (ACTION_CAMERA.equals(action)) {
             if (intent.getBooleanExtra(EXTRA_ENABLED, false)) startCameraCapture();
             else stopCameraCapture();
@@ -114,8 +137,35 @@ public final class OverlayService extends Service {
     }
 
     private void ensureOverlay() {
-        if (avatarView != null) return;
-        avatarView = new AvatarOverlayView(this);
+        if (overlayAdded || selectedModelPath == null || selectedModelPath.isEmpty()) return;
+
+        surfaceView = new SurfaceView(this);
+        surfaceView.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        surfaceView.setZOrderOnTop(true);
+        SurfaceHolder holder = surfaceView.getHolder();
+        holder.setFormat(PixelFormat.TRANSLUCENT);
+
+        surfaceCallback = new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder callbackHolder) {
+                startRenderEngineIfReady();
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder callbackHolder, int format,
+                                       int width, int height) {
+                nativeResize(Math.max(1, width), Math.max(1, height));
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder callbackHolder) {
+                stopRenderEngine();
+            }
+        };
+        holder.addCallback(surfaceCallback);
+        surfaceView.setOnTouchListener(this::onOverlayTouch);
+        surfaceView.setClickable(true);
+
         int type = Build.VERSION.SDK_INT >= 26
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
@@ -130,15 +180,57 @@ public final class OverlayService extends Service {
         windowParams.gravity = Gravity.TOP | Gravity.START;
         windowParams.x = dp(24);
         windowParams.y = dp(120);
-        avatarView.setScale(1.0f); // Scale the window, not the canvas, to avoid double scaling.
-        avatarView.setOnTouchListener(this::onOverlayTouch);
+
         try {
-            windowManager.addView(avatarView, windowParams);
-        } catch (RuntimeException e) {
-            avatarView = null;
+            windowManager.addView(surfaceView, windowParams);
+            overlayAdded = true;
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to create floating SurfaceView", error);
+            holder.removeCallback(surfaceCallback);
+            surfaceView = null;
+            surfaceCallback = null;
             windowParams = null;
-            stopSelf();
         }
+    }
+
+    private void startRenderEngineIfReady() {
+        if (surfaceView == null || selectedModelPath == null || selectedModelPath.isEmpty()) return;
+        Surface surface = surfaceView.getHolder().getSurface();
+        if (surface == null || !surface.isValid()) return;
+        if (renderThread != null && renderThread.isAlive()) return;
+
+        final String modelPath = selectedModelPath;
+        final int width = Math.max(1, surfaceView.getWidth());
+        final int height = Math.max(1, surfaceView.getHeight());
+        renderThread = new Thread(() -> {
+            try {
+                Log.i(TAG, "Starting Live2D Vulkan renderer: " + modelPath);
+                nativeRun(surface, modelPath, width, height);
+            } catch (Throwable error) {
+                Log.e(TAG, "Live2D renderer stopped with an error", error);
+            }
+        }, "vt-live2d");
+        renderThread.setPriority(Thread.NORM_PRIORITY);
+        renderThread.start();
+    }
+
+    private void restartRenderEngine() {
+        stopRenderEngine();
+        startRenderEngineIfReady();
+    }
+
+    private void stopRenderEngine() {
+        Thread active = renderThread;
+        if (active == null) return;
+        nativeStop();
+        if (active != Thread.currentThread()) {
+            try {
+                active.join(1200);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (!active.isAlive()) renderThread = null;
     }
 
     private boolean onOverlayTouch(View view, MotionEvent event) {
@@ -153,7 +245,7 @@ public final class OverlayService extends Service {
             case MotionEvent.ACTION_MOVE:
                 windowParams.x = originalX + (int) (event.getRawX() - dragX);
                 windowParams.y = originalY + (int) (event.getRawY() - dragY);
-                try { windowManager.updateViewLayout(avatarView, windowParams); }
+                try { windowManager.updateViewLayout(surfaceView, windowParams); }
                 catch (RuntimeException ignored) { }
                 return true;
             default:
@@ -162,24 +254,19 @@ public final class OverlayService extends Service {
     }
 
     private void updateTouchFlags() {
-        if (avatarView == null || windowParams == null) return;
+        if (surfaceView == null || windowParams == null) return;
         if (touchThrough) windowParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         else windowParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        try { windowManager.updateViewLayout(avatarView, windowParams); }
+        try { windowManager.updateViewLayout(surfaceView, windowParams); }
         catch (RuntimeException ignored) { }
     }
 
     private void updateOverlaySize() {
-        if (avatarView == null || windowParams == null) return;
+        if (surfaceView == null || windowParams == null) return;
         windowParams.width = Math.max(dp(120), (int) (dp(220) * scale));
         windowParams.height = Math.max(dp(140), (int) (dp(260) * scale));
-        avatarView.setScale(1.0f); // Window bounds carry the selected scale.
-        try { windowManager.updateViewLayout(avatarView, windowParams); }
+        try { windowManager.updateViewLayout(surfaceView, windowParams); }
         catch (RuntimeException ignored) { }
-    }
-
-    private void setModel(String path) {
-        if (avatarView != null) avatarView.setModelPath(path);
     }
 
     private void startMicrophone() {
@@ -200,7 +287,7 @@ public final class OverlayService extends Service {
         micRunning = true;
         try {
             recorder.startRecording();
-        } catch (IllegalStateException e) {
+        } catch (IllegalStateException error) {
             micRunning = false;
             recorder.release();
             audioRecord = null;
@@ -209,10 +296,11 @@ public final class OverlayService extends Service {
 
         audioThread = new Thread(() -> {
             short[] samples = new short[1024];
+            float smoothed = 0.0f;
             while (micRunning && !Thread.currentThread().isInterrupted()) {
                 int count;
                 try { count = recorder.read(samples, 0, samples.length); }
-                catch (IllegalStateException e) { break; }
+                catch (IllegalStateException error) { break; }
                 if (count <= 0) continue;
                 double sum = 0.0;
                 for (int i = 0; i < count; i++) {
@@ -220,10 +308,11 @@ public final class OverlayService extends Service {
                     sum += value * value;
                 }
                 float rms = (float) Math.sqrt(sum / count);
-                float normalized = Math.max(0.0f, Math.min(1.0f, (rms - 0.008f) * 16.0f));
-                AvatarOverlayView view = avatarView;
-                if (view != null) view.post(() -> view.setVoiceLevel(normalized));
+                float target = Math.max(0.0f, Math.min(1.0f, (rms - 0.008f) * 16.0f));
+                smoothed += (target - smoothed) * 0.35f;
+                nativeSetLipSync(smoothed);
             }
+            nativeSetLipSync(0.0f);
         }, "vt-mic");
         audioThread.setPriority(Thread.NORM_PRIORITY - 1);
         audioThread.start();
@@ -233,14 +322,17 @@ public final class OverlayService extends Service {
         micRunning = false;
         AudioRecord recorder = audioRecord;
         audioRecord = null;
-        if (recorder != null) {
-            try { recorder.stop(); } catch (RuntimeException ignored) { }
-            recorder.release();
-        }
         Thread thread = audioThread;
         audioThread = null;
-        if (thread != null) thread.interrupt();
-        if (avatarView != null) avatarView.setVoiceLevel(0.0f);
+        if (recorder != null) {
+            try { recorder.stop(); } catch (RuntimeException ignored) { }
+        }
+        if (thread != null && thread != Thread.currentThread()) {
+            try { thread.join(250); }
+            catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+        }
+        if (recorder != null) recorder.release();
+        nativeSetLipSync(0.0f);
     }
 
     private void startCameraCapture() {
@@ -275,7 +367,7 @@ public final class OverlayService extends Service {
                     android.graphics.ImageFormat.YUV_420_888, 2);
             imageReader.setOnImageAvailableListener(reader -> {
                 Image image = reader.acquireLatestImage();
-                if (image != null) image.close(); // discard immediately; no queue or bitmap copy.
+                if (image != null) image.close(); // Latest frame only; face tracking will consume this in the next module.
             }, cameraHandler);
 
             manager.openCamera(selectedId, new CameraDevice.StateCallback() {
@@ -303,7 +395,7 @@ public final class OverlayService extends Service {
                                         stopCameraCapture();
                                     }
                                 }, cameraHandler);
-                    } catch (CameraAccessException | IllegalStateException e) {
+                    } catch (CameraAccessException | IllegalStateException error) {
                         stopCameraCapture();
                     }
                 }
@@ -318,7 +410,7 @@ public final class OverlayService extends Service {
                     stopCameraCapture();
                 }
             }, cameraHandler);
-        } catch (CameraAccessException | SecurityException e) {
+        } catch (CameraAccessException | SecurityException error) {
             stopCameraCapture();
         }
     }
@@ -358,7 +450,7 @@ public final class OverlayService extends Service {
             thread.quitSafely();
             if (Looper.myLooper() != thread.getLooper()) {
                 try { thread.join(400); }
-                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                catch (InterruptedException error) { Thread.currentThread().interrupt(); }
             }
         }
     }
@@ -376,7 +468,7 @@ public final class OverlayService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
         return builder.setContentTitle("VtuberDroid Opt")
-                .setContentText("Overlay ativo")
+                .setContentText("Live2D overlay ativo")
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentIntent(pending)
                 .setOngoing(true)
@@ -398,11 +490,16 @@ public final class OverlayService extends Service {
     }
 
     private void removeOverlay() {
-        if (avatarView != null) {
-            try { windowManager.removeView(avatarView); }
-            catch (RuntimeException ignored) { }
-            avatarView = null;
+        stopRenderEngine();
+        if (surfaceView != null) {
+            try {
+                if (surfaceCallback != null) surfaceView.getHolder().removeCallback(surfaceCallback);
+                if (overlayAdded) windowManager.removeView(surfaceView);
+            } catch (RuntimeException ignored) { }
+            surfaceView = null;
+            surfaceCallback = null;
         }
+        overlayAdded = false;
         windowParams = null;
     }
 
