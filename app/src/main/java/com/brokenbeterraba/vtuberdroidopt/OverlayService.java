@@ -258,6 +258,7 @@ public final class OverlayService extends Service {
                 VtuberLog.e("Renderer", "Native renderer threw while starting/running", error);
             } finally {
                 VtuberLog.i("Renderer", "Render thread ended");
+                VtuberLog.captureLogcatAsync("renderer-thread-ended");
                 if (renderThread == Thread.currentThread()) renderThread = null;
             }
         }, "vt-live2d");
