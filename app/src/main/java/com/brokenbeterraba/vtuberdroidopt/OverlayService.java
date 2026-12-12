@@ -57,9 +57,8 @@ public final class OverlayService extends Service {
     private static final String CHANNEL_ID = "vtuberdroid_overlay";
     private static final int NOTIFICATION_ID = 4107;
 
-    static {
-        System.loadLibrary("vtuberdroid_bridge");
-    }
+    private volatile boolean nativeLoaded;
+    private volatile long cameraGeneration;
 
     private native void nativeRun(Surface surface, String modelPath, int width, int height);
     private native void nativeStop();
@@ -86,23 +85,44 @@ public final class OverlayService extends Service {
 
     private HandlerThread cameraThread;
     private Handler cameraHandler;
-    private CameraDevice cameraDevice;
-    private CameraCaptureSession cameraSession;
-    private ImageReader imageReader;
+    private volatile CameraDevice cameraDevice;
+    private volatile CameraCaptureSession cameraSession;
+    private volatile ImageReader imageReader;
 
     @Override
     public void onCreate() {
         super.onCreate();
+        VtuberLog.initialize(this);
+        VtuberLog.i("OverlayService", "onCreate; API=" + Build.VERSION.SDK_INT
+                + ", native bridge loading");
+        try {
+            System.loadLibrary("vtuberdroid_bridge");
+            nativeLoaded = true;
+            VtuberLog.i("OverlayService", "Native JNI bridge loaded");
+        } catch (Throwable error) {
+            nativeLoaded = false;
+            VtuberLog.e("OverlayService", "Could not load vtuberdroid_bridge", error);
+        }
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createNotificationChannel();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        startForeground(NOTIFICATION_ID, buildNotification());
-        if (intent == null || intent.getAction() == null) return START_NOT_STICKY;
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification());
+        } catch (Throwable error) {
+            VtuberLog.e("OverlayService", "startForeground failed", error);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (intent == null || intent.getAction() == null) {
+            VtuberLog.w("OverlayService", "Received null service intent/action");
+            return START_NOT_STICKY;
+        }
 
         String action = intent.getAction();
+        VtuberLog.i("OverlayService", "Action received: " + action);
         if (ACTION_START.equals(action)) {
             String requestedModel = intent.getStringExtra(EXTRA_MODEL);
             boolean modelChanged = requestedModel != null
@@ -139,8 +159,12 @@ public final class OverlayService extends Service {
     }
 
     private void ensureOverlay() {
-        if (overlayAdded || selectedModelPath == null || selectedModelPath.isEmpty()) return;
+        if (overlayAdded || selectedModelPath == null || selectedModelPath.isEmpty()) {
+            VtuberLog.w("OverlayService", "Overlay not created: existing view or no selected model");
+            return;
+        }
 
+        VtuberLog.i("OverlayService", "Creating floating SurfaceView for " + selectedModelPath);
         surfaceView = new SurfaceView(this);
         surfaceView.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         surfaceView.setZOrderOnTop(true);
@@ -150,17 +174,20 @@ public final class OverlayService extends Service {
         surfaceCallback = new SurfaceHolder.Callback() {
             @Override
             public void surfaceCreated(SurfaceHolder callbackHolder) {
+                VtuberLog.i("OverlaySurface", "surfaceCreated");
                 startRenderEngineIfReady();
             }
 
             @Override
             public void surfaceChanged(SurfaceHolder callbackHolder, int format,
                                        int width, int height) {
-                nativeResize(Math.max(1, width), Math.max(1, height));
+                VtuberLog.i("OverlaySurface", "surfaceChanged " + width + "x" + height);
+                if (nativeLoaded) nativeResize(Math.max(1, width), Math.max(1, height));
             }
 
             @Override
             public void surfaceDestroyed(SurfaceHolder callbackHolder) {
+                VtuberLog.i("OverlaySurface", "surfaceDestroyed; stopping renderer");
                 stopRenderEngine();
             }
         };
@@ -186,8 +213,11 @@ public final class OverlayService extends Service {
         try {
             windowManager.addView(surfaceView, windowParams);
             overlayAdded = true;
+            VtuberLog.i("OverlayService", "WindowManager.addView succeeded; type=" + type
+                    + ", size=" + windowParams.width + "x" + windowParams.height);
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to create floating SurfaceView", error);
+            VtuberLog.e("OverlayService", "WindowManager.addView failed", error);
             holder.removeCallback(surfaceCallback);
             surfaceView = null;
             surfaceCallback = null;
@@ -196,20 +226,39 @@ public final class OverlayService extends Service {
     }
 
     private void startRenderEngineIfReady() {
-        if (surfaceView == null || selectedModelPath == null || selectedModelPath.isEmpty()) return;
+        if (!nativeLoaded) {
+            VtuberLog.e("Renderer", "Native engine unavailable; cannot start renderer", null);
+            return;
+        }
+        if (surfaceView == null || selectedModelPath == null || selectedModelPath.isEmpty()) {
+            VtuberLog.w("Renderer", "Renderer start skipped: surface/model missing");
+            return;
+        }
         Surface surface = surfaceView.getHolder().getSurface();
-        if (surface == null || !surface.isValid()) return;
-        if (renderThread != null && renderThread.isAlive()) return;
+        if (surface == null || !surface.isValid()) {
+            VtuberLog.w("Renderer", "Renderer start skipped: invalid Android Surface");
+            return;
+        }
+        if (renderThread != null && renderThread.isAlive()) {
+            VtuberLog.w("Renderer", "Renderer thread already running");
+            return;
+        }
 
         final String modelPath = selectedModelPath;
         final int width = Math.max(1, surfaceView.getWidth());
         final int height = Math.max(1, surfaceView.getHeight());
+        final Surface nativeSurface = surface;
         renderThread = new Thread(() -> {
+            VtuberLog.i("Renderer", "Starting OpenGL ES renderer for " + modelPath
+                    + " at " + width + "x" + height);
             try {
-                Log.i(TAG, "Starting Live2D Vulkan renderer: " + modelPath);
-                nativeRun(surface, modelPath, width, height);
+                nativeRun(nativeSurface, modelPath, width, height);
+                VtuberLog.i("Renderer", "Native render loop returned");
             } catch (Throwable error) {
-                Log.e(TAG, "Live2D renderer stopped with an error", error);
+                VtuberLog.e("Renderer", "Native renderer threw while starting/running", error);
+            } finally {
+                VtuberLog.i("Renderer", "Render thread ended");
+                if (renderThread == Thread.currentThread()) renderThread = null;
             }
         }, "vt-live2d");
         renderThread.setPriority(Thread.NORM_PRIORITY);
@@ -217,6 +266,7 @@ public final class OverlayService extends Service {
     }
 
     private void restartRenderEngine() {
+        VtuberLog.i("Renderer", "Restart requested");
         stopRenderEngine();
         startRenderEngineIfReady();
     }
@@ -224,15 +274,21 @@ public final class OverlayService extends Service {
     private void stopRenderEngine() {
         Thread active = renderThread;
         if (active == null) return;
-        nativeStop();
+        VtuberLog.i("Renderer", "Stopping render thread");
+        if (nativeLoaded) nativeStop();
         if (active != Thread.currentThread()) {
             try {
-                active.join(1200);
+                active.join(2500);
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
+                VtuberLog.w("Renderer", "Interrupted while waiting for render thread");
             }
         }
-        if (!active.isAlive()) renderThread = null;
+        if (active.isAlive()) {
+            VtuberLog.e("Renderer", "Render thread did not stop within 2500 ms", null);
+        } else if (renderThread == active) {
+            renderThread = null;
+        }
     }
 
     private boolean onOverlayTouch(View view, MotionEvent event) {
@@ -312,9 +368,9 @@ public final class OverlayService extends Service {
                 float rms = (float) Math.sqrt(sum / count);
                 float target = Math.max(0.0f, Math.min(1.0f, (rms - 0.008f) * 16.0f));
                 smoothed += (target - smoothed) * 0.35f;
-                nativeSetLipSync(smoothed);
+                if (nativeLoaded) nativeSetLipSync(smoothed);
             }
-            nativeSetLipSync(0.0f);
+            if (nativeLoaded) nativeSetLipSync(0.0f);
         }, "vt-mic");
         audioThread.setPriority(Thread.NORM_PRIORITY - 1);
         audioThread.start();
@@ -334,7 +390,7 @@ public final class OverlayService extends Service {
             catch (InterruptedException error) { Thread.currentThread().interrupt(); }
         }
         if (recorder != null) recorder.release();
-        nativeSetLipSync(0.0f);
+        if (nativeLoaded) nativeSetLipSync(0.0f);
     }
 
     private void startCameraCapture() {
@@ -507,6 +563,7 @@ public final class OverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        VtuberLog.i("OverlayService", "onDestroy");
         stopMedia();
         removeOverlay();
         super.onDestroy();
