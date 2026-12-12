@@ -47,9 +47,15 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Compile native Live2D engine
+      - name: Compile native Live2D engine with an Android SONAME
         working-directory: engine
-        run: cargo ndk --target arm64-v8a --platform 24 --output-dir ../app/src/main/jniLibs build --release
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-soname,libvtuberdroid_engine.so"
+        run: |
+          cargo ndk --target arm64-v8a --platform 24 --output-dir ../app/src/main/jniLibs build --release
+          test -f ../app/src/main/jniLibs/arm64-v8a/libvtuberdroid_engine.so
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d ../app/src/main/jniLibs/arm64-v8a/libvtuberdroid_engine.so | tee /tmp/engine-dynamic.txt
+          grep -F 'Library soname: [libvtuberdroid_engine.so]' /tmp/engine-dynamic.txt
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v6
@@ -59,6 +65,26 @@ jobs:
 
       - name: Build debug APK
         run: gradle --no-daemon --stacktrace assembleDebug
+
+      - name: Verify APK native libraries and DT_NEEDED
+        shell: bash
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          test -f "$APK"
+          unzip -Z1 "$APK" | grep -Fx 'lib/arm64-v8a/libvtuberdroid_engine.so'
+          unzip -Z1 "$APK" | grep -Fx 'lib/arm64-v8a/libvtuberdroid_bridge.so'
+          mkdir -p /tmp/vtuber-apk-check
+          unzip -p "$APK" lib/arm64-v8a/libvtuberdroid_engine.so > /tmp/vtuber-apk-check/libvtuberdroid_engine.so
+          unzip -p "$APK" lib/arm64-v8a/libvtuberdroid_bridge.so > /tmp/vtuber-apk-check/libvtuberdroid_bridge.so
+          NDK_READelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$NDK_READelf" -d /tmp/vtuber-apk-check/libvtuberdroid_engine.so | tee /tmp/vtuber-apk-check/engine-dynamic.txt
+          "$NDK_READelf" -d /tmp/vtuber-apk-check/libvtuberdroid_bridge.so | tee /tmp/vtuber-apk-check/bridge-dynamic.txt
+          grep -F 'Library soname: [libvtuberdroid_engine.so]' /tmp/vtuber-apk-check/engine-dynamic.txt
+          grep -F 'Shared library: [libvtuberdroid_engine.so]' /tmp/vtuber-apk-check/bridge-dynamic.txt
+          if grep -F "$GITHUB_WORKSPACE" /tmp/vtuber-apk-check/bridge-dynamic.txt; then
+            echo "ERROR: APK bridge still contains a runner absolute path"
+            exit 1
+          fi
 
       - name: Publish APK
         uses: actions/upload-artifact@v4
