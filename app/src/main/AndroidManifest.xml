@@ -27,6 +27,7 @@
         <activity
             android:name=".TouchDebugActivity"
             android:exported="false"
+            android:configChanges="keyboardHidden|orientation|screenSize"
             android:label="Depuração Wi-Fi / olhar por toque" />
         <activity
             android:name=".AdvancedSettingsActivity"
