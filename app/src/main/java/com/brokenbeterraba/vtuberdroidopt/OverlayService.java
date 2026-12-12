@@ -440,6 +440,7 @@ public final class OverlayService extends Service {
         orientationCallbacks = new ComponentCallbacks() {
             @Override public void onConfigurationChanged(Configuration configuration) {
                 applyOrientationLayout(configuration.orientation == Configuration.ORIENTATION_LANDSCAPE);
+                if (touchCaptureRequested && touchInputService != null) startRemoteTouchCapture();
             }
             @Override public void onLowMemory() { }
         };
@@ -461,6 +462,10 @@ public final class OverlayService extends Service {
                         touchGazeEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
                     }
                     publishFaceTrackingLocked();
+                    if (ACTION_TOUCH_GAZE_ENABLED.equals(intent.getAction())
+                            && !touchGazeEnabled && touchCaptureRequested) {
+                        stopTouchCapture();
+                    }
                 }
             }
         };
