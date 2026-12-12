@@ -1,0 +1,25 @@
+[package]
+name = "vtuberdroid-engine"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "vtuberdroid_engine"
+crate-type = ["cdylib"]
+
+[dependencies]
+mocari = { git = "https://github.com/Eatgrapes/Mocari.git", rev = "5037e7182c66f3717deedc81f0202c759110218c", features = ["wgpu"] }
+wgpu = "30.0.0"
+raw-window-handle = "0.6"
+pollster = "0.4"
+image = { version = "0.25.9", default-features = false, features = ["png"] }
+log = "0.4"
+android_logger = "0.15"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"
