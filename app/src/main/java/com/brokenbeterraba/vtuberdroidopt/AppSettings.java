@@ -14,6 +14,8 @@ public final class AppSettings {
     public static final String SENSITIVITY_HEAD = "sensitivity_head";
     public static final String SENSITIVITY_BLINK = "sensitivity_blink";
     public static final String SENSITIVITY_MOUTH = "sensitivity_mouth";
+    public static final String SENSITIVITY_GAZE = "sensitivity_gaze";
+    public static final String SENSITIVITY_EXPRESSION = "sensitivity_expression";
     public static final String SMOOTHING = "smoothing";
     public static final String RECENTER_PROFILE = "recenter_profile";
     public static final String AUTO_RECENTER_LOST = "auto_recenter_lost";
@@ -32,7 +34,7 @@ public final class AppSettings {
         return prefs(c).getBoolean(key, fallback);
     }
     public static int cameraWidth(Context c) {
-        String[] parts = string(c, CAMERA_SIZE, "320x240").split("x");
+        String[] parts = string(c, CAMERA_SIZE, "640x480").split("x");
         try { return Math.max(160, Integer.parseInt(parts[0])); }
         catch (Exception ignored) { return 320; }
     }
@@ -50,7 +52,9 @@ public final class AppSettings {
     public static int textureSide(Context c) { return parseStringInt(c, TEXTURE_SIDE, 512); }
     public static int textureBudget(Context c) { return parseStringInt(c, TEXTURE_BUDGET, 24); }
     public static float headSensitivity(Context c) { return integer(c, SENSITIVITY_HEAD, 150) / 100.0f; }
-    public static float blinkSensitivity(Context c) { return integer(c, SENSITIVITY_BLINK, 150) / 100.0f; }
-    public static float mouthSensitivity(Context c) { return integer(c, SENSITIVITY_MOUTH, 160) / 100.0f; }
-    public static float smoothing(Context c) { return integer(c, SMOOTHING, 65) / 100.0f; }
+    public static float blinkSensitivity(Context c) { return integer(c, SENSITIVITY_BLINK, 165) / 100.0f; }
+    public static float mouthSensitivity(Context c) { return integer(c, SENSITIVITY_MOUTH, 150) / 100.0f; }
+    public static float gazeSensitivity(Context c) { return integer(c, SENSITIVITY_GAZE, 135) / 100.0f; }
+    public static float expressionSensitivity(Context c) { return integer(c, SENSITIVITY_EXPRESSION, 160) / 100.0f; }
+    public static float smoothing(Context c) { return integer(c, SMOOTHING, 40) / 100.0f; }
 }
