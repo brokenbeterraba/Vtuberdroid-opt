@@ -509,7 +509,9 @@ public final class OverlayService extends Service {
             ensureOverlay();
             if (modelChanged) restartRenderEngine();
             else startRenderEngineIfReady();
-            if (cameraDesiredEnabled && cameraThread == null) startCameraCapture();
+            if (cameraDesiredEnabled && cameraThread == null) {
+                requestCameraRestart("Revalidação do FaceTrack ao iniciar a sobreposição", false);
+            }
             if (AppSettings.bool(this, AppSettings.MIC_ENABLED, false) && !micRunning) startMicrophone();
         } else if (ACTION_STOP.equals(action) || ACTION_EXIT.equals(action)) {
             boolean fullExit = ACTION_EXIT.equals(action);
