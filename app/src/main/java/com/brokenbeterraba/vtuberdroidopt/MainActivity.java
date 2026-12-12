@@ -39,6 +39,7 @@ public final class MainActivity extends Activity {
     private Switch micSwitch;
     private Switch touchSwitch;
     private String selectedModelPath;
+    private android.content.BroadcastReceiver cameraStatusReceiver;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -48,6 +49,17 @@ public final class MainActivity extends Activity {
                 + Build.VERSION.SDK_INT + ", device=" + Build.MANUFACTURER + " " + Build.MODEL);
         VtuberLog.captureLogcatAsync("previous-session-startup");
         buildNativeUi();
+        cameraStatusReceiver = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(android.content.Context context, Intent intent) {
+                if (status == null) return;
+                String state = intent.getStringExtra("state");
+                String detail = intent.getStringExtra("detail");
+                status.setText("Câmera: " + (state == null ? "—" : state) + "\\n"
+                        + (detail == null ? "Sem detalhes" : detail));
+            }
+        };
+        registerReceiver(cameraStatusReceiver,
+                new android.content.IntentFilter("com.brokenbeterraba.vtuberdroidopt.CAMERA_STATUS"));
         refreshModels();
     }
 
@@ -86,7 +98,7 @@ public final class MainActivity extends Activity {
         root.addView(stop);
 
         cameraSwitch = new Switch(this);
-        cameraSwitch.setText("Ativar FaceTrack — mantenha o rosto neutro por 1 segundo ao ligar");
+        cameraSwitch.setText("Ativar / reiniciar FaceTrack — rosto neutro por 1 segundo ao ligar");
         cameraSwitch.setTextColor(Color.BLACK);
         cameraSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (checked && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -181,6 +193,14 @@ public final class MainActivity extends Activity {
         root.addView(foot);
 
         setContentView(scroll);
+    }
+
+    @Override protected void onDestroy() {
+        if (cameraStatusReceiver != null) {
+            try { unregisterReceiver(cameraStatusReceiver); } catch (RuntimeException ignored) { }
+            cameraStatusReceiver = null;
+        }
+        super.onDestroy();
     }
 
     private Button button(String text) {
