@@ -371,14 +371,22 @@ public final class MainActivity extends Activity {
                     ? "Permissão de overlay concedida. Toque em iniciar."
                     : "A permissão de overlay ainda não foi concedida.");
         }
-        if (requestCode == REQ_STORAGE) refreshModels();
+        if (requestCode == REQ_STORAGE) {
+            VtuberLog.initialize(this);
+            VtuberLog.i("MainActivity", "Storage permission result returned");
+            refreshModels();
+        }
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
-        if (requestCode == REQ_STORAGE) refreshModels();
+        if (requestCode == REQ_STORAGE) {
+            VtuberLog.initialize(this);
+            VtuberLog.i("MainActivity", "Storage permission granted=" + granted);
+            refreshModels();
+        }
         if (requestCode == REQ_CAMERA && granted) cameraSwitch.setChecked(true);
         if (requestCode == REQ_MIC && granted) micSwitch.setChecked(true);
     }
