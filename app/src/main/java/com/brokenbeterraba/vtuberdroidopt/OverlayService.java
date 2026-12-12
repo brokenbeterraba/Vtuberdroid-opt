@@ -393,13 +393,25 @@ public final class OverlayService extends Service {
         if (nativeLoaded) nativeSetLipSync(0.0f);
     }
 
-    private void startCameraCapture() {
-        if (cameraDevice != null || cameraThread != null) return;
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
-        cameraThread = new HandlerThread("vt-camera");
-        cameraThread.start();
-        cameraHandler = new Handler(cameraThread.getLooper());
-        CameraManager manager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+    private synchronized void startCameraCapture() {
+        if (cameraThread != null || cameraDevice != null) {
+            VtuberLog.i("Camera", "Camera already starting/running; duplicate request ignored");
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            VtuberLog.w("Camera", "Camera permission missing");
+            return;
+        }
+
+        final long token = ++cameraGeneration;
+        final HandlerThread ownerThread = new HandlerThread("vt-camera");
+        cameraThread = ownerThread;
+        ownerThread.start();
+        final Handler ownerHandler = new Handler(ownerThread.getLooper());
+        cameraHandler = ownerHandler;
+        final CameraManager manager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+        VtuberLog.i("Camera", "Starting Camera2 session; generation=" + token);
+
         try {
             String selectedId = null;
             for (String id : manager.getCameraIdList()) {
@@ -410,66 +422,134 @@ public final class OverlayService extends Service {
                     break;
                 }
             }
-            if (selectedId == null) { stopCameraCapture(); return; }
+            if (selectedId == null) {
+                VtuberLog.e("Camera", "No front camera is available", null);
+                stopCameraCaptureForGeneration(token);
+                return;
+            }
 
-            CameraCharacteristics characteristics = manager.getCameraCharacteristics(selectedId);
+            final String cameraId = selectedId;
+            final CameraCharacteristics characteristics =
+                    manager.getCameraCharacteristics(cameraId);
             android.hardware.camera2.params.StreamConfigurationMap map =
                     characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-            if (map == null) { stopCameraCapture(); return; }
+            if (map == null) {
+                VtuberLog.e("Camera", "Camera has no StreamConfigurationMap", null);
+                stopCameraCaptureForGeneration(token);
+                return;
+            }
             Size[] sizes = map.getOutputSizes(android.graphics.ImageFormat.YUV_420_888);
-            if (sizes == null || sizes.length == 0) { stopCameraCapture(); return; }
-            Size chosen = Collections.min(Arrays.asList(sizes), Comparator.comparingLong(s ->
+            if (sizes == null || sizes.length == 0) {
+                VtuberLog.e("Camera", "Camera does not support YUV_420_888 output", null);
+                stopCameraCaptureForGeneration(token);
+                return;
+            }
+            final Size chosen = Collections.min(Arrays.asList(sizes), Comparator.comparingLong(s ->
                     Math.abs((long) s.getWidth() * s.getHeight() - 320L * 240L)));
+            VtuberLog.i("Camera", "Selected front camera " + cameraId + " stream "
+                    + chosen.getWidth() + "x" + chosen.getHeight()
+                    + ", FPS=" + chooseLowFps(characteristics));
 
-            imageReader = ImageReader.newInstance(chosen.getWidth(), chosen.getHeight(),
+            final ImageReader reader = ImageReader.newInstance(
+                    chosen.getWidth(), chosen.getHeight(),
                     android.graphics.ImageFormat.YUV_420_888, 2);
-            imageReader.setOnImageAvailableListener(reader -> {
-                Image image = reader.acquireLatestImage();
-                if (image != null) image.close(); // Latest frame only; face tracking will consume this in the next module.
-            }, cameraHandler);
+            imageReader = reader;
+            reader.setOnImageAvailableListener(availableReader -> {
+                Image image = null;
+                try {
+                    image = availableReader.acquireLatestImage();
+                } catch (Throwable error) {
+                    VtuberLog.e("Camera", "acquireLatestImage failed", error);
+                } finally {
+                    if (image != null) {
+                        try { image.close(); }
+                        catch (Throwable error) {
+                            VtuberLog.e("Camera", "Could not close camera image", error);
+                        }
+                    }
+                }
+            }, ownerHandler);
 
-            manager.openCamera(selectedId, new CameraDevice.StateCallback() {
+            manager.openCamera(cameraId, new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice camera) {
-                    cameraDevice = camera;
                     try {
-                        camera.createCaptureSession(Collections.singletonList(imageReader.getSurface()),
+                        if (!isCameraGenerationCurrent(token, ownerThread, reader)) {
+                            VtuberLog.w("Camera", "Late onOpened callback ignored");
+                            camera.close();
+                            return;
+                        }
+                        cameraDevice = camera;
+                        VtuberLog.i("Camera", "Camera opened; creating capture session");
+                        camera.createCaptureSession(Collections.singletonList(reader.getSurface()),
                                 new CameraCaptureSession.StateCallback() {
                                     @Override public void onConfigured(CameraCaptureSession session) {
-                                        cameraSession = session;
                                         try {
+                                            if (!isCameraGenerationCurrent(token, ownerThread, reader)) {
+                                                VtuberLog.w("Camera", "Late onConfigured callback ignored");
+                                                session.close();
+                                                return;
+                                            }
+                                            cameraSession = session;
                                             CaptureRequest.Builder request =
                                                     camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                                            request.addTarget(imageReader.getSurface());
+                                            request.addTarget(reader.getSurface());
                                             request.set(CaptureRequest.CONTROL_MODE,
                                                     CaptureRequest.CONTROL_MODE_AUTO);
                                             request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                                                     chooseLowFps(characteristics));
-                                            session.setRepeatingRequest(request.build(), null, cameraHandler);
-                                        } catch (CameraAccessException | IllegalArgumentException ignored) {
-                                            stopCameraCapture();
+                                            session.setRepeatingRequest(request.build(), null, ownerHandler);
+                                            VtuberLog.i("Camera", "Low-resolution camera capture is running");
+                                        } catch (Throwable error) {
+                                            VtuberLog.e("Camera", "Could not configure repeating camera request", error);
+                                            try { session.close(); } catch (Throwable ignored) { }
+                                            stopCameraCaptureForGeneration(token);
                                         }
                                     }
+
                                     @Override public void onConfigureFailed(CameraCaptureSession session) {
-                                        stopCameraCapture();
+                                        VtuberLog.e("Camera", "Camera capture session configuration failed", null);
+                                        try { session.close(); } catch (Throwable ignored) { }
+                                        stopCameraCaptureForGeneration(token);
                                     }
-                                }, cameraHandler);
-                    } catch (CameraAccessException | IllegalStateException error) {
-                        stopCameraCapture();
+                                }, ownerHandler);
+                    } catch (Throwable error) {
+                        VtuberLog.e("Camera", "Camera onOpened callback failed", error);
+                        try { camera.close(); } catch (Throwable ignored) { }
+                        stopCameraCaptureForGeneration(token);
                     }
                 }
+
                 @Override public void onDisconnected(CameraDevice camera) {
-                    camera.close();
-                    cameraDevice = null;
-                    stopCameraCapture();
+                    VtuberLog.w("Camera", "Camera disconnected");
+                    try { camera.close(); } catch (Throwable ignored) { }
+                    if (cameraDevice == camera) cameraDevice = null;
+                    stopCameraCaptureForGeneration(token);
                 }
+
                 @Override public void onError(CameraDevice camera, int error) {
-                    camera.close();
-                    cameraDevice = null;
-                    stopCameraCapture();
+                    VtuberLog.e("Camera", "Camera2 device error code=" + error, null);
+                    try { camera.close(); } catch (Throwable ignored) { }
+                    if (cameraDevice == camera) cameraDevice = null;
+                    stopCameraCaptureForGeneration(token);
                 }
-            }, cameraHandler);
-        } catch (CameraAccessException | SecurityException error) {
-            stopCameraCapture();
+            }, ownerHandler);
+        } catch (Throwable error) {
+            VtuberLog.e("Camera", "Camera initialization failed", error);
+            stopCameraCaptureForGeneration(token);
+        }
+    }
+
+    private synchronized boolean isCameraGenerationCurrent(
+            long token, HandlerThread ownerThread, ImageReader reader) {
+        return cameraGeneration == token
+                && cameraThread == ownerThread
+                && imageReader == reader;
+    }
+
+    private void stopCameraCaptureForGeneration(long token) {
+        synchronized (this) {
+            if (cameraGeneration != token) return;
+            stopCameraCaptureLocked();
         }
     }
 
@@ -478,7 +558,8 @@ public final class OverlayService extends Service {
         if (ranges == null || ranges.length == 0) return new Range<>(15, 15);
         Range<Integer> best = ranges[0];
         for (Range<Integer> range : ranges) {
-            if (range.getUpper() <= 15 && (best.getUpper() > 15 || range.getUpper() > best.getUpper())) {
+            if (range.getUpper() <= 15
+                    && (best.getUpper() > 15 || range.getUpper() > best.getUpper())) {
                 best = range;
             } else if (best.getUpper() > 15 && range.getUpper() < best.getUpper()) {
                 best = range;
@@ -487,28 +568,53 @@ public final class OverlayService extends Service {
         return best;
     }
 
-    private void stopCameraCapture() {
-        if (cameraSession != null) {
-            try { cameraSession.stopRepeating(); } catch (Exception ignored) { }
-            cameraSession.close();
-            cameraSession = null;
+    private synchronized void stopCameraCapture() {
+        stopCameraCaptureLocked();
+    }
+
+    private void stopCameraCaptureLocked() {
+        ++cameraGeneration; // Invalidates every asynchronous callback from the old session.
+        VtuberLog.i("Camera", "Stopping camera; next generation=" + cameraGeneration);
+
+        CameraCaptureSession session = cameraSession;
+        cameraSession = null;
+        if (session != null) {
+            try { session.stopRepeating(); } catch (Throwable error) {
+                VtuberLog.w("Camera", "stopRepeating: " + error);
+            }
+            try { session.close(); } catch (Throwable error) {
+                VtuberLog.w("Camera", "session.close: " + error);
+            }
         }
-        if (cameraDevice != null) {
-            cameraDevice.close();
-            cameraDevice = null;
+
+        CameraDevice device = cameraDevice;
+        cameraDevice = null;
+        if (device != null) {
+            try { device.close(); } catch (Throwable error) {
+                VtuberLog.w("Camera", "device.close: " + error);
+            }
         }
-        if (imageReader != null) {
-            imageReader.close();
-            imageReader = null;
+
+        ImageReader reader = imageReader;
+        imageReader = null;
+        if (reader != null) {
+            try { reader.setOnImageAvailableListener(null, null); } catch (Throwable ignored) { }
+            try { reader.close(); } catch (Throwable error) {
+                VtuberLog.w("Camera", "ImageReader.close: " + error);
+            }
         }
+
         HandlerThread thread = cameraThread;
         cameraThread = null;
         cameraHandler = null;
         if (thread != null) {
-            thread.quitSafely();
-            if (Looper.myLooper() != thread.getLooper()) {
-                try { thread.join(400); }
-                catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+            try { thread.quitSafely(); } catch (Throwable ignored) { }
+            if (Thread.currentThread() != thread) {
+                try { thread.join(700); }
+                catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    VtuberLog.w("Camera", "Interrupted while joining camera thread");
+                }
             }
         }
     }
