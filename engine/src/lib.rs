@@ -37,8 +37,8 @@ static FACE_MOUTH_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_SMOOTHING_BITS: AtomicU32 = AtomicU32::new(0.65f32.to_bits());
 static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(512);
 static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(24);
+static RENDER_FPS: AtomicU32 = AtomicU32::new(24);
 
-const TARGET_FPS: u64 = 24;
 const MAX_SOURCE_TEXTURE_SIDE: u32 = 4096;
 const MAX_TOTAL_TEXTURE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_FRAME_DELTA: f32 = 0.1;
@@ -559,9 +559,10 @@ pub extern "C" fn vtuber_engine_run(
             Path::new(&path),
         ))?;
 
-        let frame_interval = Duration::from_nanos(1_000_000_000 / TARGET_FPS);
         while ENGINE_SESSION.load(Ordering::Acquire) == session {
             let frame_start = Instant::now();
+            let target_fps = RENDER_FPS.load(Ordering::Relaxed).clamp(10, 30) as u64;
+            let frame_interval = Duration::from_nanos(1_000_000_000 / target_fps);
             let next_width = SURFACE_WIDTH.load(Ordering::Relaxed).max(1);
             let next_height = SURFACE_HEIGHT.load(Ordering::Relaxed).max(1);
             engine.resize(next_width, next_height);
@@ -630,7 +631,10 @@ pub extern "C" fn vtuber_engine_set_face_tracking(
 }
 
 #[no_mangle]
-pub extern "C" fn vtuber_engine_set_texture_config(max_texture_side: u32, memory_budget_mb: u32) {
+pub extern "C" fn vtuber_engine_set_texture_config(
+    max_texture_side: u32, memory_budget_mb: u32, render_fps: u32,
+) {
     TEXTURE_SIDE.store(max_texture_side.clamp(128, 2048), Ordering::Relaxed);
     TEXTURE_BUDGET_MB.store(memory_budget_mb.clamp(8, 64), Ordering::Relaxed);
+    RENDER_FPS.store(render_fps.clamp(10, 30), Ordering::Relaxed);
 }
