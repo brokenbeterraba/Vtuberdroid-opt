@@ -1121,10 +1121,14 @@ public final class OverlayService extends Service {
     private void finishCameraStop(CameraStop stop) {
         if (stop == null) return;
 
-        // Stop frame production first. Once the Camera2 worker has exited, no
-        // more inference tasks can be submitted to the FaceLandmarker worker.
-        joinWorker(stop.cameraThread, 2500L, "camera");
+        // Stop frame production first. The camera worker only copies and queues
+        // frames; once it exits, no new task can be submitted to FaceLandmarker.
+        joinWorker(stop.cameraThread, "camera");
+
         if (stop.faceHandler != null && stop.faceThread != null) {
+            // This close is queued behind any in-flight detectForVideo call.
+            // quitSafely drains due work, so the task is never closed concurrently
+            // with inference and the next camera session cannot reuse a half-closed task.
             boolean closeQueued = stop.faceHandler.post(() -> {
                 FaceLandmarker detector = faceLandmarker;
                 faceLandmarker = null;
@@ -1139,32 +1143,48 @@ public final class OverlayService extends Service {
                 expressionBaselineReady = false;
             });
             if (!closeQueued) {
-                VtuberLog.w("FaceTrack", "FaceLandmarker close task could not be queued");
+                VtuberLog.w("FaceTrack", "Close task rejected; worker will be joined before fallback close");
             }
             try { stop.faceThread.quitSafely(); } catch (Throwable ignored) { }
-            joinWorker(stop.faceThread, 5000L, "face-inference");
+            joinWorker(stop.faceThread, "face-inference");
+            if (!closeQueued) {
+                FaceLandmarker detector = faceLandmarker;
+                faceLandmarker = null;
+                if (detector != null) {
+                    try { detector.close(); }
+                    catch (Throwable error) { VtuberLog.w("FaceTrack", "FaceLandmarker fallback close failed: " + error); }
+                }
+            }
         } else if (faceLandmarker != null) {
-            // Defensive fallback: normally the task is owned by faceThread.
+            // Defensive fallback: there is no worker left that can be using the task.
             FaceLandmarker detector = faceLandmarker;
             faceLandmarker = null;
             try { detector.close(); }
             catch (Throwable error) { VtuberLog.w("FaceTrack", "FaceLandmarker fallback close failed: " + error); }
         }
+        neutralBlendshapeBaseline.clear();
+        neutralCalibrationFrames = 0;
+        expressionBaselineReady = false;
+        VtuberLog.i("Camera", "Camera and face-inference workers have fully stopped");
     }
 
-    private void joinWorker(HandlerThread thread, long timeoutMs, String label) {
-        if (thread == null || Thread.currentThread() == thread) return;
-        try {
-            thread.join(timeoutMs);
-            if (thread.isAlive()) {
-                VtuberLog.e("Camera", label + " worker did not stop within " + timeoutMs + " ms", null);
-            } else {
-                VtuberLog.i("Camera", label + " worker stopped cleanly");
-            }
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            VtuberLog.w("Camera", "Interrupted while joining " + label + " worker");
+    private void joinWorker(HandlerThread thread, String label) {
+        if (thread == null) return;
+        if (Thread.currentThread() == thread) {
+            VtuberLog.e("Camera", "Refusing to join " + label + " worker from itself", null);
+            return;
         }
+        boolean interrupted = false;
+        while (thread.isAlive()) {
+            try {
+                thread.join();
+            } catch (InterruptedException error) {
+                interrupted = true;
+                VtuberLog.w("Camera", "Interrupted while waiting for " + label + " worker; continuing orderly shutdown");
+            }
+        }
+        VtuberLog.i("Camera", label + " worker stopped cleanly");
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     private void stopMedia() {
