@@ -452,6 +452,7 @@ public final class OverlayService extends Service {
                 .getBoolean("gaze_enabled", false);
         touchGazeReceiver = new android.content.BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
+                boolean stopCapture = false;
                 synchronized (faceTrackingLock) {
                     if (ACTION_TOUCH_GAZE.equals(intent.getAction())) {
                         float x = intent.getFloatExtra("gaze_x", 0.0f);
@@ -460,13 +461,11 @@ public final class OverlayService extends Service {
                         touchGazeY = Math.max(-1.0f, Math.min(1.0f, y));
                     } else if (ACTION_TOUCH_GAZE_ENABLED.equals(intent.getAction())) {
                         touchGazeEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
+                        stopCapture = !touchGazeEnabled && touchCaptureRequested;
                     }
                     publishFaceTrackingLocked();
-                    if (ACTION_TOUCH_GAZE_ENABLED.equals(intent.getAction())
-                            && !touchGazeEnabled && touchCaptureRequested) {
-                        stopTouchCapture();
-                    }
                 }
+                if (stopCapture) stopTouchCapture();
             }
         };
         android.content.IntentFilter touchFilter = new android.content.IntentFilter();
