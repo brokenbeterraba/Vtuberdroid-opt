@@ -28,6 +28,7 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.MediaRecorder;
 import android.os.Build;
+import android.os.Debug;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -59,6 +60,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class OverlayService extends Service {
     static final String ACTION_START = "vtuberdroid.START";
@@ -193,6 +195,33 @@ public final class OverlayService extends Service {
     private int cameraRecoveryAttempts;
     private int poseCalibrationFrames;
     private double poseCalibrationYaw, poseCalibrationPitch, poseCalibrationRoll;
+    private final AtomicLong cameraFrameCount = new AtomicLong();
+    private final AtomicLong inferenceFrameCount = new AtomicLong();
+    private final AtomicLong droppedCameraFrameCount = new AtomicLong();
+    private volatile long lastInferenceDurationMs;
+    private long lastDiagnosticsWallMs;
+    private long lastDiagnosticsCpuMs;
+    private final Handler diagnosticsHandler = new Handler(Looper.getMainLooper());
+    private final Runnable runtimeDiagnostics = new Runnable() {
+        @Override public void run() {
+            long wall = SystemClock.elapsedRealtime();
+            long cpu = android.os.Process.getElapsedCpuTime();
+            long wallDelta = lastDiagnosticsWallMs == 0L ? 0L : wall - lastDiagnosticsWallMs;
+            long cpuDelta = lastDiagnosticsCpuMs == 0L ? 0L : cpu - lastDiagnosticsCpuMs;
+            double cpuPercent = wallDelta <= 0L ? 0.0 : (100.0 * cpuDelta / wallDelta);
+            lastDiagnosticsWallMs = wall;
+            lastDiagnosticsCpuMs = cpu;
+            Runtime runtime = Runtime.getRuntime();
+            long javaUsed = runtime.totalMemory() - runtime.freeMemory();
+            VtuberLog.i("RuntimeDiag", String.format(java.util.Locale.US,
+                    "pss=%dKB nativeHeap=%dMB javaHeap=%d/%dMB cpu=%.1f%% threads=%d cameraFrames=%d inferenceFrames=%d droppedFrames=%d lastInference=%dms",
+                    Debug.getPss(), Debug.getNativeHeapAllocatedSize() / (1024L * 1024L),
+                    javaUsed / (1024L * 1024L), runtime.maxMemory() / (1024L * 1024L),
+                    cpuPercent, Thread.activeCount(), cameraFrameCount.get(),
+                    inferenceFrameCount.get(), droppedCameraFrameCount.get(), lastInferenceDurationMs));
+            diagnosticsHandler.postDelayed(this, 15000L);
+        }
+    };
     private final Handler cameraHealthHandler = new Handler(Looper.getMainLooper());
     private final Runnable cameraHealthCheck = new Runnable() {
         @Override public void run() {
@@ -398,6 +427,7 @@ public final class OverlayService extends Service {
         };
         registerComponentCallbacks(orientationCallbacks);
         createNotificationChannel();
+        diagnosticsHandler.postDelayed(runtimeDiagnostics, 10000L);
         cameraDesiredEnabled = AppSettings.bool(this, AppSettings.CAMERA_ENABLED, false);
         touchGazeEnabled = getSharedPreferences("vtuberdroid_touch", MODE_PRIVATE)
                 .getBoolean("gaze_enabled", false);
@@ -985,8 +1015,10 @@ public final class OverlayService extends Service {
                     image = availableReader.acquireLatestImage();
                     if (image == null) return;
                     lastCameraFrameTimestamp = SystemClock.elapsedRealtime();
+                    cameraFrameCount.incrementAndGet();
                     // Acquire and immediately release camera buffers when inference is busy.
                     if (!faceFrameInFlight.compareAndSet(false, true)) {
+                        droppedCameraFrameCount.incrementAndGet();
                         image.close();
                         image = null;
                         return;
@@ -1040,8 +1072,11 @@ public final class OverlayService extends Service {
                                 timestamp = lastFaceInferenceTimestamp + 1L;
                             }
                             lastFaceInferenceTimestamp = timestamp;
+                            long inferenceStarted = SystemClock.elapsedRealtime();
                             FaceLandmarkerResult result = detector.detectForVideo(mpImage, timestamp);
                             lastInferenceCompletedTimestamp = SystemClock.elapsedRealtime();
+                            lastInferenceDurationMs = lastInferenceCompletedTimestamp - inferenceStarted;
+                            inferenceFrameCount.incrementAndGet();
                             handleFaceResults(result, token);
                         } catch (Throwable error) {
                             VtuberLog.e("FaceTrack", "MediaPipe inference failed", error);
@@ -1669,6 +1704,7 @@ public final class OverlayService extends Service {
             try { unregisterComponentCallbacks(orientationCallbacks); } catch (RuntimeException ignored) { }
             orientationCallbacks = null;
         }
+        diagnosticsHandler.removeCallbacks(runtimeDiagnostics);
         if (touchGazeReceiver != null) {
             try { unregisterReceiver(touchGazeReceiver); } catch (RuntimeException ignored) { }
             touchGazeReceiver = null;
