@@ -23,7 +23,8 @@ use mocari::{
     render::wgpu::{WgpuLive2dRenderer, WgpuModelRenderer, WgpuTexture, preferred_surface_format},
 };
 
-static ENGINE_SESSION: AtomicU64 = AtomicU64::new(0);\nstatic PANIC_HOOK: Once = Once::new();
+static ENGINE_SESSION: AtomicU64 = AtomicU64::new(0);
+static PANIC_HOOK: Once = Once::new();
 static SURFACE_WIDTH: AtomicU32 = AtomicU32::new(220);
 static SURFACE_HEIGHT: AtomicU32 = AtomicU32::new(260);
 static LIP_SYNC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
