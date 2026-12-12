@@ -1,1 +1,3 @@
 -keep public class com.brokenbeterraba.vtuberdroidopt.OverlayService { *; }
+-keep class com.brokenbeterraba.vtuberdroidopt.TouchInputUserService { *; }
+-keep interface com.brokenbeterraba.vtuberdroidopt.ITouchDebug* { *; }
