@@ -203,7 +203,8 @@ impl Engine {
             wgpu::CompositeAlphaMode::PostMultiplied,
             wgpu::CompositeAlphaMode::Inherit,
         ].into_iter().find(|mode| caps.alpha_modes.contains(mode))
-            .unwrap_or(wgpu::CompositeAlphaMode::Auto);
+            .or_else(|| caps.alpha_modes.first().copied())
+            .unwrap_or(wgpu::CompositeAlphaMode::Opaque);
 
         if alpha_mode == wgpu::CompositeAlphaMode::Opaque {
             warn!("[engine] Android surface only exposes opaque alpha; transparent composition may be unavailable");
@@ -440,7 +441,7 @@ fn fit_model_matrix(
     }
     let aspect = width as f32 / height.max(1) as f32;
     let fit_y = 1.85 / model_height;
-    let fit_x = 1.85 * aspect / model_width;
+    let fit_x = 1.85 / (model_width * aspect);
     let scale_y = fit_x.min(fit_y);
     let scale_x = scale_y / aspect;
     let center_x = (min_x + max_x) * 0.5;
