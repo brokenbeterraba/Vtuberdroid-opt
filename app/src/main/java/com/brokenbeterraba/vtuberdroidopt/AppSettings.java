@@ -39,7 +39,7 @@ public final class AppSettings {
         catch (Exception ignored) { return 320; }
     }
     public static int cameraHeight(Context c) {
-        String[] parts = string(c, CAMERA_SIZE, "320x240").split("x");
+        String[] parts = string(c, CAMERA_SIZE, "640x480").split("x");
         try { return Math.max(120, Integer.parseInt(parts[1])); }
         catch (Exception ignored) { return 240; }
     }
