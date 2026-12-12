@@ -67,7 +67,7 @@ impl MobileAssets {
             decode_lock: Mutex::new(()),
             decoded_budget: Mutex::new(0),
             max_texture_side: max_texture_side.clamp(128, 2048),
-            decoded_budget_limit: u64::from(memory_budget_mb.clamp(8, 64)) * 1024 * 1024,
+            decoded_budget_limit: u64::from(memory_budget_mb.clamp(8, 100)) * 1024 * 1024,
         }
     }
 

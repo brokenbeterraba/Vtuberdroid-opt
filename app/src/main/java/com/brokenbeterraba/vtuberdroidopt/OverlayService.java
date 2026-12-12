@@ -106,6 +106,7 @@ public final class OverlayService extends Service {
     private int originalY;
     private int portraitX = -1, portraitY = -1;
     private int landscapeX = -1, landscapeY = -1;
+    private boolean portraitPositionSaved, landscapePositionSaved;
     private boolean lastLandscape;
     private ComponentCallbacks orientationCallbacks;
 
@@ -308,9 +309,10 @@ public final class OverlayService extends Service {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
         if (touchThrough) viewFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
 
+        boolean initialLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         windowParams = new WindowManager.LayoutParams(
-                Math.max(dp(120), (int) (dp(220) * scale)),
-                Math.max(dp(140), (int) (dp(260) * scale)),
+                Math.max(dp(120), (int) (dp(initialLandscape ? 260 : 220) * scale)),
+                Math.max(dp(140), (int) (dp(initialLandscape ? 220 : 260) * scale)),
                 type, viewFlags, PixelFormat.TRANSLUCENT);
         windowParams.gravity = Gravity.TOP | Gravity.START;
         windowParams.x = dp(24);
@@ -445,17 +447,19 @@ public final class OverlayService extends Service {
         if (lastLandscape) {
             landscapeX = windowParams.x;
             landscapeY = windowParams.y;
+            landscapePositionSaved = true;
         } else {
             portraitX = windowParams.x;
             portraitY = windowParams.y;
+            portraitPositionSaved = true;
         }
         lastLandscape = landscape;
         windowParams.width = Math.max(dp(120), (int) (dp(landscape ? 260 : 220) * scale));
         windowParams.height = Math.max(dp(140), (int) (dp(landscape ? 220 : 260) * scale));
-        if (landscape && landscapeX >= 0) {
+        if (landscape && landscapePositionSaved) {
             windowParams.x = landscapeX;
             windowParams.y = landscapeY;
-        } else if (!landscape && portraitX >= 0) {
+        } else if (!landscape && portraitPositionSaved) {
             windowParams.x = portraitX;
             windowParams.y = portraitY;
         }
