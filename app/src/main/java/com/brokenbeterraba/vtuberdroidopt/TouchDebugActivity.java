@@ -127,6 +127,7 @@ public final class TouchDebugActivity extends Activity {
         }
 
         addNote(root, "Antes de começar, ative “Olhar acompanha onde toco na tela” na tela principal e mantenha o personagem flutuante ativo. O acesso só começa quando você pressionar o botão abaixo.");
+        addNote(root, "Privacidade: enquanto a captura estiver ativa, posições de toque em outros aplicativos e teclados também podem ser observadas. Não digite senhas, PINs ou dados sensíveis durante a captura. As posições não são gravadas; pare a captura assim que terminar.");
 
         Button openShizuku = button("Abrir / instalar Shizuku");
         openShizuku.setOnClickListener(v -> openShizuku());
