@@ -1,46 +1,56 @@
-# Engineering notes — current build
+# Engineering notes — native Live2D overlay
 
 Last updated: 2026-12-12
 
-## Actually used in this prototype
+## Components actually wired into this build
 
-- Android framework Java APIs only; no UI framework, image library, camera library, or audio library dependency.
-- Native Android widgets (Button, Switch, SeekBar, TextView).
-- WindowManager application overlay with a transparent custom View.
-- Android Canvas for the temporary PNG/fallback avatar.
-- Android Camera2 API: front camera, smallest available YUV stream closest to 320x240, ImageReader maxImages=2, acquireLatestImage(), immediate close, target FPS range capped at 15 where supported.
-- AudioRecord: 16 kHz, mono, PCM 16-bit; one reusable sample buffer and RMS voice level.
-- Custom SpringMotion: one damped spring, fixed maximum integration step, no external physics engine and no per-frame object allocation.
-- Recursive model scan capped at depth 5 and 300 entries under /storage/emulated/0/vtuberdroid.
-- Bitmap decode downsampled so the longest side is at most 512 px.
-- Drawing is event-driven; the avatar view schedules another frame only while voice motion or spring settling is active.
+- Native Android widgets: Button, Switch, SeekBar and TextView. No Flutter, Compose, Unity or WebView.
+- Android WindowManager application overlay containing a transparent SurfaceView. The holder requests PixelFormat.TRANSLUCENT and places the model surface above the overlay window content.
+- C++ JNI bridge obtains an ANativeWindow from the SurfaceView and calls the Rust engine.
+- Rust engine uses Mocari 0.4.3 (MIT, pinned to commit 5037e7182c66f3717deedc81f0202c759110218c) for Cubism-compatible model parsing, model runtime, mesh generation, motions, pose, and Physics3 evaluation.
+- Mocari wgpu renderer uses Vulkan on Android and supports drawable order, clipping masks, inverted masks, offscreen groups and supported blend modes.
+- Overlay framebuffer is cleared with RGBA transparent; the model renderer is called with no solid background clear.
+- Model textures are decoded through a serial, memory-limited AssetSource. PNG input side is capped at 4096 px, downsampled to a maximum side of 1024 px, and total decoded RGBA textures are capped at 32 MiB.
+- Animation update uses Mocari ModelAnimator: first idle motion (or first available model motion), eye blink, breath, model physics and an audio-fed LipSync controller.
+- AudioRecord: 16 kHz, mono, PCM 16-bit, one reusable sample buffer; normalized RMS level is sent to the model LipSync controller.
+- Camera2: front camera, smallest available YUV stream closest to 320x240, ImageReader maxImages=2, acquireLatestImage(), immediate close, target FPS range capped to 15 where supported.
+- Model library scans only model3 JSON entry points. A directory with a model entry point is treated as a model package; its texture/motion/physics files are not shown as separate avatars.
+- Release profile for Rust uses optimization level 3, thin LTO, one codegen unit and stripped symbols. Android ABI currently builds arm64-v8a only.
 
-## Deliberately not included
+## Transparent rendering contract
 
-- No Flutter, Unity, Unreal, Jetpack Compose, OpenCV, or general-purpose physics framework.
-- No VTube Studio code; its Android application is proprietary.
-- No Live2D Cubism SDK binary in this repository.
-- No external model or texture assets.
+- WindowManager layout uses PixelFormat.TRANSLUCENT.
+- SurfaceView holder uses PixelFormat.TRANSLUCENT and is placed on top of the overlay window.
+- Vulkan surface chooses a supported premultiplied, postmultiplied or inherited alpha mode when available; the renderer clears each frame to transparent and draws only the model.
+- If a device exposes only an opaque Vulkan surface mode, true alpha composition may not be supported by that GPU/driver. This must be verified on physical devices; do not claim transparency is universal without testing.
 
-## Live2D runtime investigation
+## Physics and animation
 
-- Ricardo-Kaslana/l2d-viewer is MIT-licensed and includes a Rust/Mocari runtime with model motion and physics, but its current Android render path uses Flutter + wgpu/Vulkan and is not yet integrated into this native overlay. It is a candidate to study, not a dependency in this APK.
-- SakuraMotion/PurismCore is MIT-licensed C99 and Android-capable, but it implements the Cubism Core-compatible model evaluation API, not a ready-made Android overlay renderer or a complete Physics3.json framework. It is a candidate for the next runtime integration.
-- Official Cubism SDK supports Android/OpenGL, but Cubism Core is distributed under Live2D's proprietary SDK terms and is not checked into this repository.
-- Do not mark any candidate as integrated until its source/binary is actually built and a real user model is rendered.
+The old hand-written spring used by the placeholder Canvas avatar was removed. Mocari's model runtime now evaluates the physics data referenced by the model3 JSON as part of ModelAnimator.update(). This is the model-authored Cubism physics path, not a generic screen-space spring approximation.
 
-## Physics decision
+## Model folder
 
-The initial physics is a lightweight damped spring used for subtle avatar tilt/secondary motion. It is intentionally not claimed to implement Live2D's exported Physics3.json. The next physics milestone is to connect model physics outputs to the renderer or implement a compatible subset only after the renderer is selected.
+The user-selected root is:
 
-## Known first-build limitations
+/storage/emulated/0/vtuberdroid/
 
-- PNG avatars and a simple fallback avatar can be displayed.
-- .model3.json files are discovered, but Cubism model rendering, masks, deformers, expressions, motions, and physics3.json are not yet implemented.
-- Camera capture is functional but does not yet run face landmarks or drive Live2D parameters.
-- Microphone RMS is functional and drives placeholder avatar mouth motion/tilt; final Live2D mouth parameter mapping remains pending.
-- The overlay supports drag, scale, and touch-through. Android may block touch-through in some system/app combinations by design.
-- Storage uses legacy external-storage compatibility (targetSdk 29) to access the requested shared root directory on older Android releases. Modern store-ready scoped-storage support is a separate task.
+A model3 JSON file is the library entry point. Mocari resolves its referenced MOC3, PNG texture, physics, pose, motion and other sidecar files relative to that JSON file's directory. The app does not copy or redistribute model assets.
+
+## Explicitly not integrated / current limits
+
+- Face landmark tracking is not wired yet. The camera switch currently opens a low-resolution YUV capture stream and discards each latest frame to avoid a queue; it does not drive head/eye parameters yet.
+- Live expression selection and tap hit-area motions are not exposed in the Android UI yet.
+- Microphone lip sync drives Mocari's LipSync controller. It depends on the model exposing the expected LipSync parameter group; each model may need parameter mapping.
+- No Vulkan-to-OpenGL fallback is currently included. Android API 24 is the minimum and the native engine is compiled for arm64-v8a only.
+- No bundled model assets. Test with models the user is licensed to use.
+- A successful CI build proves compilation and APK packaging, not that a particular model renders correctly or that the surface alpha path works on every phone.
+
+## License and dependencies
+
+- Mocari is MIT-licensed and pinned by git revision in engine/Cargo.toml.
+- wgpu 30, raw-window-handle 0.6, pollster 0.4, image 0.25, log and android_logger are Rust dependencies.
+- Android Camera2, AudioRecord, SurfaceView, WindowManager and native widgets are Android framework APIs.
+- VTube Studio is not copied or linked. The official Live2D Cubism Core binary is not included.
 
 ## Removal rule
 
