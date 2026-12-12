@@ -272,7 +272,7 @@ impl Engine {
         }).collect::<Result<Vec<_>, _>>()?;
         drop(loaded);
 
-        let mut expressions = Default::default();
+        let mut expressions = mocari::ExpressionManager::new();
         if let Some(reference) = runtime.model().expressions().first() {
             match load_expression(model_dir.join(reference.file())) {
                 Ok(expression) => expressions.play(expression),
