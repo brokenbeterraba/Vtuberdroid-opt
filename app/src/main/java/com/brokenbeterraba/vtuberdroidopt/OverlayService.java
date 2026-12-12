@@ -530,7 +530,7 @@ public final class OverlayService extends Service {
             imageReader = reader;
             FaceDetectorOptions faceOptions = new FaceDetectorOptions.Builder()
                     .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-                    .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
+                    .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
                     .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
                     .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
                     .enableTracking()
