@@ -11,7 +11,9 @@ void vtuber_engine_resize(std::uint32_t width, std::uint32_t height);
 void vtuber_engine_set_lip_sync(float level);
 void vtuber_engine_set_face_tracking(bool enabled, float yaw, float pitch, float roll,
                                      float left_eye_open, float right_eye_open,
-                                     float mouth_open, float smoothing);
+                                     float gaze_x, float gaze_y, float mouth_open,
+                                     float mouth_form, float brow, float eye_squint,
+                                     float cheek_puff, float smoothing);
 void vtuber_engine_set_texture_config(std::uint32_t max_texture_side,
                                        std::uint32_t memory_budget_mb,
                                        std::uint32_t render_fps);
@@ -79,9 +81,11 @@ Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetLipSync(
 extern "C" JNIEXPORT void JNICALL
 Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetFaceTracking(
     JNIEnv* /* env */, jobject /* thiz */, jboolean enabled, jfloat yaw, jfloat pitch, jfloat roll,
-    jfloat left_eye_open, jfloat right_eye_open, jfloat mouth_open, jfloat smoothing) {
-    vtuber_engine_set_face_tracking(enabled == JNI_TRUE, yaw, pitch, roll, left_eye_open, right_eye_open,
-                                    mouth_open, smoothing);
+    jfloat left_eye_open, jfloat right_eye_open, jfloat gaze_x, jfloat gaze_y, jfloat mouth_open,
+    jfloat mouth_form, jfloat brow, jfloat eye_squint, jfloat cheek_puff, jfloat smoothing) {
+    vtuber_engine_set_face_tracking(enabled == JNI_TRUE, yaw, pitch, roll,
+        left_eye_open, right_eye_open, gaze_x, gaze_y, mouth_open,
+        mouth_form, brow, eye_squint, cheek_puff, smoothing);
 }
 
 extern "C" JNIEXPORT void JNICALL
