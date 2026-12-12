@@ -203,6 +203,9 @@ public final class OverlayService extends Service {
     private volatile long lastInferenceDurationMs;
     private long lastDiagnosticsWallMs;
     private long lastDiagnosticsCpuMs;
+    private long lastDiagnosticsCameraFrames;
+    private long lastDiagnosticsInferenceFrames;
+    private long lastDiagnosticsDroppedFrames;
     private final Handler diagnosticsHandler = new Handler(Looper.getMainLooper());
     private final Runnable runtimeDiagnostics = new Runnable() {
         @Override public void run() {
@@ -211,16 +214,26 @@ public final class OverlayService extends Service {
             long wallDelta = lastDiagnosticsWallMs == 0L ? 0L : wall - lastDiagnosticsWallMs;
             long cpuDelta = lastDiagnosticsCpuMs == 0L ? 0L : cpu - lastDiagnosticsCpuMs;
             double cpuPercent = wallDelta <= 0L ? 0.0 : (100.0 * cpuDelta / wallDelta);
+            long cameraNow = cameraFrameCount.get();
+            long inferenceNow = inferenceFrameCount.get();
+            long droppedNow = droppedCameraFrameCount.get();
+            double cameraFps = wallDelta <= 0L ? 0.0
+                    : 1000.0 * (cameraNow - lastDiagnosticsCameraFrames) / wallDelta;
+            double inferenceFps = wallDelta <= 0L ? 0.0
+                    : 1000.0 * (inferenceNow - lastDiagnosticsInferenceFrames) / wallDelta;
             lastDiagnosticsWallMs = wall;
             lastDiagnosticsCpuMs = cpu;
+            lastDiagnosticsCameraFrames = cameraNow;
+            lastDiagnosticsInferenceFrames = inferenceNow;
+            lastDiagnosticsDroppedFrames = droppedNow;
             Runtime runtime = Runtime.getRuntime();
             long javaUsed = runtime.totalMemory() - runtime.freeMemory();
             VtuberLog.i("RuntimeDiag", String.format(java.util.Locale.US,
-                    "pss=%dKB nativeHeap=%dMB javaHeap=%d/%dMB cpu=%.1f%% threads=%d cameraFrames=%d inferenceFrames=%d droppedFrames=%d lastInference=%dms",
+                    "pss=%dKB nativeHeap=%dMB javaHeap=%d/%dMB cpu=%.1f%% threads=%d cameraFrames=%d inferenceFrames=%d droppedFrames=%d cameraFPS=%.2f inferenceFPS=%.2f lastInference=%dms",
                     Debug.getPss(), Debug.getNativeHeapAllocatedSize() / (1024L * 1024L),
                     javaUsed / (1024L * 1024L), runtime.maxMemory() / (1024L * 1024L),
-                    cpuPercent, Thread.activeCount(), cameraFrameCount.get(),
-                    inferenceFrameCount.get(), droppedCameraFrameCount.get(), lastInferenceDurationMs));
+                    cpuPercent, Thread.activeCount(), cameraNow, inferenceNow, droppedNow,
+                    cameraFps, inferenceFps, lastInferenceDurationMs));
             diagnosticsHandler.postDelayed(this, 15000L);
         }
     };
