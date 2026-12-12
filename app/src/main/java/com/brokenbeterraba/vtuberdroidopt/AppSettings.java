@@ -21,6 +21,7 @@ public final class AppSettings {
     public static final String AUTO_RECENTER_LOST = "auto_recenter_lost";
     public static final String HEAD_ROLL_ENABLED = "head_roll_enabled";
     public static final String LINK_BLINK_WHEN_TURNED = "link_blink_when_turned";
+    public static final String EYE_GEOMETRY_CORRECTION = "eye_geometry_correction";
     public static final String BLINK_LINK_ANGLE = "blink_link_angle";
     public static final String CAMERA_ENABLED = "camera_enabled";
     public static final String MIC_ENABLED = "mic_enabled";
