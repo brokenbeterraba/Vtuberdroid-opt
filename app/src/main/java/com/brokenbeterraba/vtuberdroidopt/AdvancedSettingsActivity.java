@@ -34,7 +34,7 @@ public final class AdvancedSettingsActivity extends Activity {
         title.setTextSize(23);
         title.setTextColor(Color.rgb(38,31,46));
         root.addView(title);
-        addNote(root, "Captura facial a 640 × 480 e 15 FPS é o padrão equilibrado. A detecção de expressões usa rastreamento facial local; valores menores reduzem o custo em aparelhos modestos.");
+        addNote(root, "Captura facial a 640 × 480 e 15 FPS é o padrão equilibrado. Ao ativar a câmera, mantenha uma expressão neutra por cerca de 1 segundo para calibrar seu rosto. Depois faça as expressões normalmente. Valores menores reduzem o custo em aparelhos modestos.");
 
         addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
