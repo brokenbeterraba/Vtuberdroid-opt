@@ -29,6 +29,13 @@ import android.os.Looper;
 import android.util.Range;
 import android.util.Size;
 import android.util.Log;
+import android.graphics.PointF;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.face.Face;
+import com.google.mlkit.vision.face.FaceContour;
+import com.google.mlkit.vision.face.FaceDetection;
+import com.google.mlkit.vision.face.FaceDetector;
+import com.google.mlkit.vision.face.FaceDetectorOptions;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -49,6 +56,7 @@ public final class OverlayService extends Service {
     static final String ACTION_MODEL = "vtuberdroid.MODEL";
     static final String ACTION_CAMERA = "vtuberdroid.CAMERA";
     static final String ACTION_MIC = "vtuberdroid.MIC";
+    static final String ACTION_CONFIG = "vtuberdroid.CONFIG";
     static final String EXTRA_MODEL = "model_path";
     static final String EXTRA_SCALE = "scale";
     static final String EXTRA_ENABLED = "enabled";
@@ -64,6 +72,10 @@ public final class OverlayService extends Service {
     private native void nativeStop();
     private native void nativeResize(int width, int height);
     private native void nativeSetLipSync(float level);
+    private native void nativeSetFaceTracking(float yaw, float pitch, float roll,
+                                              float leftEyeOpen, float rightEyeOpen,
+                                              float mouthOpen, float smoothing);
+    private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb);
 
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
@@ -88,6 +100,14 @@ public final class OverlayService extends Service {
     private volatile CameraDevice cameraDevice;
     private volatile CameraCaptureSession cameraSession;
     private volatile ImageReader imageReader;
+    private FaceDetector faceDetector;
+    private volatile long lastFaceTimestamp;
+    private long lastRecenterTimestamp;
+    private boolean faceBaselineReady;
+    private float faceBaseYaw, faceBasePitch, faceBaseRoll;
+    private float latestYaw, latestPitch, latestRoll;
+    private int cameraSensorOrientation;
+    private int lastCameraRotation;
 
     @Override
     public void onCreate() {
@@ -169,6 +189,14 @@ public final class OverlayService extends Service {
         } else if (ACTION_MIC.equals(action)) {
             if (intent.getBooleanExtra(EXTRA_ENABLED, false)) startMicrophone();
             else stopMicrophone();
+        } else if (ACTION_CONFIG.equals(action)) {
+            if (cameraThread != null) {
+                stopCameraCapture();
+                startCameraCapture();
+            }
+            if (nativeLoaded) {
+                nativeSetTextureConfig(AppSettings.textureSide(this), AppSettings.textureBudget(this));
+            }
         }
         return START_STICKY;
     }
@@ -263,6 +291,7 @@ public final class OverlayService extends Service {
         final int width = Math.max(1, surfaceView.getWidth());
         final int height = Math.max(1, surfaceView.getHeight());
         final Surface nativeSurface = surface;
+        if (nativeLoaded) nativeSetTextureConfig(AppSettings.textureSide(this), AppSettings.textureBudget(this));
         renderThread = new Thread(() -> {
             VtuberLog.i("Renderer", "Starting OpenGL ES renderer for " + modelPath
                     + " at " + width + "x" + height);
@@ -430,16 +459,26 @@ public final class OverlayService extends Service {
 
         try {
             String selectedId = null;
+            String wantedFacing = AppSettings.string(this, AppSettings.CAMERA_FACING, "front");
+            int wantedLens = "back".equals(wantedFacing)
+                    ? CameraCharacteristics.LENS_FACING_BACK : CameraCharacteristics.LENS_FACING_FRONT;
             for (String id : manager.getCameraIdList()) {
                 CameraCharacteristics c = manager.getCameraCharacteristics(id);
                 Integer facing = c.get(CameraCharacteristics.LENS_FACING);
-                if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
-                    selectedId = id;
-                    break;
+                if (facing != null && facing == wantedLens) { selectedId = id; break; }
+            }
+            if (selectedId == null) {
+                VtuberLog.w("Camera", "Requested camera unavailable; trying the other facing");
+                int fallbackLens = wantedLens == CameraCharacteristics.LENS_FACING_FRONT
+                        ? CameraCharacteristics.LENS_FACING_BACK : CameraCharacteristics.LENS_FACING_FRONT;
+                for (String id : manager.getCameraIdList()) {
+                    CameraCharacteristics c = manager.getCameraCharacteristics(id);
+                    Integer facing = c.get(CameraCharacteristics.LENS_FACING);
+                    if (facing != null && facing == fallbackLens) { selectedId = id; break; }
                 }
             }
             if (selectedId == null) {
-                VtuberLog.e("Camera", "No front camera is available", null);
+                VtuberLog.e("Camera", "No usable camera is available", null);
                 stopCameraCaptureForGeneration(token);
                 return;
             }
@@ -460,29 +499,60 @@ public final class OverlayService extends Service {
                 stopCameraCaptureForGeneration(token);
                 return;
             }
-            final Size chosen = Collections.min(Arrays.asList(sizes), Comparator.comparingLong(s ->
-                    Math.abs((long) s.getWidth() * s.getHeight() - 320L * 240L)));
-            VtuberLog.i("Camera", "Selected front camera " + cameraId + " stream "
+            final int wantedWidth = AppSettings.cameraWidth(this);
+            final int wantedHeight = AppSettings.cameraHeight(this);
+            final Size chosen = Collections.min(Arrays.asList(sizes), Comparator.comparingDouble(s -> {
+                double aspectPenalty = Math.abs((double) s.getWidth() / Math.max(1, s.getHeight())
+                        - (double) wantedWidth / wantedHeight) * 1000000.0;
+                double sizePenalty = Math.abs((long) s.getWidth() * s.getHeight()
+                        - (long) wantedWidth * wantedHeight);
+                return aspectPenalty + sizePenalty;
+            }));
+            Integer sensor = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            cameraSensorOrientation = sensor == null ? 0 : sensor;
+            VtuberLog.i("Camera", "Selected " + wantedFacing + " camera " + cameraId + " stream "
                     + chosen.getWidth() + "x" + chosen.getHeight()
-                    + ", FPS=" + chooseLowFps(characteristics));
+                    + ", target FPS=" + AppSettings.cameraFps(this)
+                    + ", AE range=" + chooseFps(characteristics));
 
             final ImageReader reader = ImageReader.newInstance(
                     chosen.getWidth(), chosen.getHeight(),
                     android.graphics.ImageFormat.YUV_420_888, 2);
             imageReader = reader;
+            FaceDetectorOptions faceOptions = new FaceDetectorOptions.Builder()
+                    .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                    .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
+                    .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                    .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
+                    .enableTracking()
+                    .build();
+            if (faceDetector != null) {
+                try { faceDetector.close(); } catch (Throwable ignored) { }
+            }
+            faceDetector = FaceDetection.getClient(faceOptions);
+            faceBaselineReady = false;
+            lastFaceTimestamp = 0L;
+            lastRecenterTimestamp = System.currentTimeMillis();
             reader.setOnImageAvailableListener(availableReader -> {
                 Image image = null;
                 try {
                     image = availableReader.acquireLatestImage();
+                    if (image == null) return;
+                    FaceDetector detector = faceDetector;
+                    if (detector == null) { image.close(); return; }
+                    int rotation = getCameraRotationDegrees(characteristics);
+                    InputImage input = InputImage.fromMediaImage(image, rotation);
+                    final Image ownedImage = image;
+                    detector.process(input)
+                            .addOnSuccessListener(faces -> handleFaceResults(faces))
+                            .addOnFailureListener(error ->
+                                    VtuberLog.e("FaceTrack", "Face detection failed", error))
+                            .addOnCompleteListener(task -> {
+                                try { ownedImage.close(); } catch (Throwable ignored) { }
+                            });
                 } catch (Throwable error) {
-                    VtuberLog.e("Camera", "acquireLatestImage failed", error);
-                } finally {
-                    if (image != null) {
-                        try { image.close(); }
-                        catch (Throwable error) {
-                            VtuberLog.e("Camera", "Could not close camera image", error);
-                        }
-                    }
+                    if (image != null) try { image.close(); } catch (Throwable ignored) { }
+                    VtuberLog.e("FaceTrack", "Could not submit camera frame to detector", error);
                 }
             }, ownerHandler);
 
@@ -512,7 +582,7 @@ public final class OverlayService extends Service {
                                             request.set(CaptureRequest.CONTROL_MODE,
                                                     CaptureRequest.CONTROL_MODE_AUTO);
                                             request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                                                    chooseLowFps(characteristics));
+                                                    chooseFps(characteristics));
                                             session.setRepeatingRequest(request.build(), null, ownerHandler);
                                             VtuberLog.i("Camera", "Low-resolution camera capture is running");
                                         } catch (Throwable error) {
@@ -569,19 +639,100 @@ public final class OverlayService extends Service {
         }
     }
 
-    private Range<Integer> chooseLowFps(CameraCharacteristics c) {
+    private Range<Integer> chooseFps(CameraCharacteristics c) {
+        int requested = AppSettings.cameraFps(this);
         Range<Integer>[] ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
         if (ranges == null || ranges.length == 0) return new Range<>(15, 15);
         Range<Integer> best = ranges[0];
+        int bestDistance = Integer.MAX_VALUE;
         for (Range<Integer> range : ranges) {
-            if (range.getUpper() <= 15
-                    && (best.getUpper() > 15 || range.getUpper() > best.getUpper())) {
-                best = range;
-            } else if (best.getUpper() > 15 && range.getUpper() < best.getUpper()) {
-                best = range;
-            }
+            int distance = Math.abs(range.getUpper() - requested);
+            if (range.getLower() <= requested && range.getUpper() >= requested) distance = 0;
+            if (distance < bestDistance) { bestDistance = distance; best = range; }
         }
         return best;
+    }
+
+    private int getCameraRotationDegrees(CameraCharacteristics characteristics) {
+        int rotation = 0;
+        try {
+            int display = getWindowManager().getDefaultDisplay().getRotation();
+            switch (display) {
+                case Surface.ROTATION_90: rotation = 90; break;
+                case Surface.ROTATION_180: rotation = 180; break;
+                case Surface.ROTATION_270: rotation = 270; break;
+                default: rotation = 0;
+            }
+        } catch (Throwable ignored) { }
+        Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
+        if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+            return (cameraSensorOrientation + rotation) % 360;
+        }
+        return (cameraSensorOrientation - rotation + 360) % 360;
+    }
+
+    private void handleFaceResults(java.util.List<Face> faces) {
+        if (faces == null || faces.isEmpty()) {
+            if (AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true)) {
+                faceBaselineReady = false;
+            }
+            return;
+        }
+        Face face = faces.get(0);
+        long now = System.currentTimeMillis();
+        String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
+        long interval = "2".equals(profile) ? 2000L : "5".equals(profile) ? 5000L
+                : "10".equals(profile) ? 10000L : Long.MAX_VALUE;
+        if (!faceBaselineReady || (interval != Long.MAX_VALUE && now - lastRecenterTimestamp >= interval)) {
+            faceBaseYaw = face.getHeadEulerAngleY();
+            faceBasePitch = face.getHeadEulerAngleX();
+            faceBaseRoll = face.getHeadEulerAngleZ();
+            faceBaselineReady = true;
+            lastRecenterTimestamp = now;
+            VtuberLog.i("FaceTrack", "Tracking reference recalibrated; profile=" + profile);
+        }
+        lastFaceTimestamp = now;
+        float yaw = face.getHeadEulerAngleY() - faceBaseYaw;
+        float pitch = face.getHeadEulerAngleX() - faceBasePitch;
+        float roll = face.getHeadEulerAngleZ() - faceBaseRoll;
+        float leftEye = face.getLeftEyeOpenProbability() == null ? 1.0f
+                : face.getLeftEyeOpenProbability();
+        float rightEye = face.getRightEyeOpenProbability() == null ? 1.0f
+                : face.getRightEyeOpenProbability();
+        float mouth = estimateMouthOpen(face);
+        float blinkGain = AppSettings.blinkSensitivity(this);
+        float mouthGain = AppSettings.mouthSensitivity(this);
+        leftEye = clamp(1.0f - (1.0f - leftEye) * blinkGain, 0.0f, 1.0f);
+        rightEye = clamp(1.0f - (1.0f - rightEye) * blinkGain, 0.0f, 1.0f);
+        mouth = clamp(mouth * mouthGain, 0.0f, 1.0f);
+        float headGain = AppSettings.headSensitivity(this);
+        nativeSetFaceTracking(clamp(yaw * headGain, -60.0f, 60.0f),
+                clamp(pitch * headGain, -60.0f, 60.0f),
+                clamp(roll * headGain, -60.0f, 60.0f),
+                leftEye, rightEye, mouth, AppSettings.smoothing(this));
+    }
+
+    private float estimateMouthOpen(Face face) {
+        android.graphics.Rect bounds = face.getBoundingBox();
+        java.util.List<PointF> upper = face.getContour(FaceContour.UPPER_LIP_BOTTOM) == null
+                ? null : face.getContour(FaceContour.UPPER_LIP_BOTTOM).getPoints();
+        java.util.List<PointF> lower = face.getContour(FaceContour.LOWER_LIP_TOP) == null
+                ? null : face.getContour(FaceContour.LOWER_LIP_TOP).getPoints();
+        if (upper == null || lower == null || upper.isEmpty() || lower.isEmpty()) return 0.0f;
+        float upperY = averageY(upper);
+        float lowerY = averageY(lower);
+        float normalizedGap = Math.abs(lowerY - upperY) / Math.max(1.0f, bounds.height());
+        return clamp((normalizedGap - 0.008f) * 18.0f, 0.0f, 1.0f);
+    }
+
+    private float averageY(java.util.List<PointF> points) {
+        float sum = 0.0f;
+        for (PointF point : points) sum += point.y;
+        return sum / points.size();
+    }
+
+    private float clamp(float value, float min, float max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     private synchronized void stopCameraCapture() {
@@ -619,6 +770,16 @@ public final class OverlayService extends Service {
                 VtuberLog.w("Camera", "ImageReader.close: " + error);
             }
         }
+
+        FaceDetector detector = faceDetector;
+        faceDetector = null;
+        if (detector != null) {
+            try { detector.close(); } catch (Throwable error) {
+                VtuberLog.w("FaceTrack", "Face detector close: " + error);
+            }
+        }
+        if (nativeLoaded) nativeSetFaceTracking(0, 0, 0, 1, 1, 0, AppSettings.smoothing(this));
+        faceBaselineReady = false;
 
         HandlerThread thread = cameraThread;
         cameraThread = null;
