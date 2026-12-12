@@ -123,12 +123,14 @@ public final class OverlayService extends Service {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
         if (touchThrough) viewFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
 
-        windowParams = new WindowManager.LayoutParams(dp(220), dp(260), type, viewFlags,
-                PixelFormat.TRANSLUCENT);
+        windowParams = new WindowManager.LayoutParams(
+                Math.max(dp(120), (int) (dp(220) * scale)),
+                Math.max(dp(140), (int) (dp(260) * scale)),
+                type, viewFlags, PixelFormat.TRANSLUCENT);
         windowParams.gravity = Gravity.TOP | Gravity.START;
         windowParams.x = dp(24);
         windowParams.y = dp(120);
-        avatarView.setScale(scale);
+        avatarView.setScale(1.0f); // Scale the window, not the canvas, to avoid double scaling.
         avatarView.setOnTouchListener(this::onOverlayTouch);
         try {
             windowManager.addView(avatarView, windowParams);
@@ -171,7 +173,7 @@ public final class OverlayService extends Service {
         if (avatarView == null || windowParams == null) return;
         windowParams.width = Math.max(dp(120), (int) (dp(220) * scale));
         windowParams.height = Math.max(dp(140), (int) (dp(260) * scale));
-        avatarView.setScale(scale);
+        avatarView.setScale(1.0f); // Window bounds carry the selected scale.
         try { windowManager.updateViewLayout(avatarView, windowParams); }
         catch (RuntimeException ignored) { }
     }
