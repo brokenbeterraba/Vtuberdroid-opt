@@ -130,6 +130,7 @@ struct LoadedAvatar {
     textures: Vec<WgpuTexture>,
     renderer: WgpuModelRenderer,
     transform: Matrix44,
+    face_parameter_indices: [Option<usize>; 8],
 }
 
 struct Engine {
@@ -337,6 +338,13 @@ impl Engine {
         // offscreen groups, and advanced blend modes.
         let renderer = WgpuModelRenderer::new(device, &runtime, format, width.max(1), height.max(1))
             .map_err(|e| format!("Live2D renderer initialization failed: {e}"))?;
+        // Resolve standard Cubism parameter IDs once; the hot render loop uses
+        // cached integer indices instead of repeated string lookups.
+        let face_parameter_indices = [
+            "ParamAngleX", "ParamAngleY", "ParamAngleZ",
+            "ParamEyeBallX", "ParamEyeBallY", "ParamEyeLOpen",
+            "ParamEyeROpen", "ParamMouthOpenY",
+        ].map(|id| runtime.parameter_index(id));
         let transform = fit_model_matrix(runtime.meshes(), width.max(1), height.max(1))
             .ok_or_else(|| "model contains no drawable geometry".to_string())?;
 
@@ -349,6 +357,7 @@ impl Engine {
             textures,
             renderer,
             transform,
+            face_parameter_indices,
         })
     }
 
@@ -400,16 +409,21 @@ impl Engine {
         let yaw = self.smoothed_face[0] * 0.5;
         let pitch = self.smoothed_face[1] * -0.5;
         let roll = self.smoothed_face[2] * -0.5;
-        self.avatar.runtime.set_parameter("ParamAngleX", yaw);
-        self.avatar.runtime.set_parameter("ParamAngleY", pitch);
-        self.avatar.runtime.set_parameter("ParamAngleZ", roll);
-        self.avatar.runtime.set_parameter("ParamEyeBallX", (yaw / 30.0).clamp(-1.0, 1.0));
-        self.avatar.runtime.set_parameter("ParamEyeBallY", (pitch / 30.0).clamp(-1.0, 1.0));
-        self.avatar.runtime.set_parameter("ParamEyeLOpen", self.smoothed_face[3].clamp(0.0, 1.0));
-        self.avatar.runtime.set_parameter("ParamEyeROpen", self.smoothed_face[4].clamp(0.0, 1.0));
-        let face_mouth = self.smoothed_face[5].clamp(0.0, 1.0);
-        let mic_mouth = f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed));
-        self.avatar.runtime.set_parameter("ParamMouthOpenY", face_mouth.max(mic_mouth));
+        let values = [
+            yaw, pitch, roll,
+            (yaw / 30.0).clamp(-1.0, 1.0),
+            (pitch / 30.0).clamp(-1.0, 1.0),
+            self.smoothed_face[3].clamp(0.0, 1.0),
+            self.smoothed_face[4].clamp(0.0, 1.0),
+            self.smoothed_face[5].clamp(0.0, 1.0).max(
+                f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed))
+            ),
+        ];
+        for (index, value) in self.avatar.face_parameter_indices.iter().zip(values) {
+            if let Some(parameter_index) = index {
+                self.avatar.runtime.set_parameter_by_index(*parameter_index, value);
+            }
+        }
         self.avatar.runtime.update_meshes()
             .ok_or_else(|| "face tracking mesh update failed".to_string())?;
 
