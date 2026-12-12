@@ -63,6 +63,19 @@ public final class AdvancedSettingsActivity extends Activity {
                 "A cada 10 segundos", "Somente quando perder o rosto"},
                 AppSettings.RECENTER_PROFILE,
                 new String[]{"fixed","2","5","10","lost"}, "lost");
+        addNote(root, "Correção de piscada assimétrica");
+        CheckBox linkBlink = new CheckBox(this);
+        linkBlink.setText("Vincular os olhos quando o rosto estiver virado");
+        linkBlink.setTextColor(Color.DKGRAY);
+        linkBlink.setChecked(AppSettings.linkBlinkWhenTurned(this));
+        root.addView(linkBlink);
+        addSeek(root, "Ângulo para vincular os olhos", AppSettings.BLINK_LINK_ANGLE, 15, 45, 28, "°");
+
+        addNote(root, "Confiança mínima do detector facial (valores maiores evitam falsos positivos, mas podem perder o rosto em luz ruim)");
+        addSeek(root, "Detecção do rosto", AppSettings.FACE_DETECTION_CONFIDENCE, 30, 80, 50, "%");
+        addSeek(root, "Presença do rosto", AppSettings.FACE_PRESENCE_CONFIDENCE, 30, 80, 50, "%");
+        addSeek(root, "Rastreamento do rosto", AppSettings.FACE_TRACKING_CONFIDENCE, 30, 80, 50, "%");
+
         CheckBox headRoll = new CheckBox(this);
         headRoll.setText("Inclinar a cabeça junto com a personagem (rotação lateral)");
         headRoll.setTextColor(Color.DKGRAY);
@@ -80,7 +93,8 @@ public final class AdvancedSettingsActivity extends Activity {
         save.setAllCaps(false);
         save.setOnClickListener(v -> {
             prefs.edit().putBoolean(AppSettings.AUTO_RECENTER_LOST, recenter.isChecked())
-                    .putBoolean(AppSettings.HEAD_ROLL_ENABLED, headRoll.isChecked()).apply();
+                    .putBoolean(AppSettings.HEAD_ROLL_ENABLED, headRoll.isChecked())
+                    .putBoolean(AppSettings.LINK_BLINK_WHEN_TURNED, linkBlink.isChecked()).apply();
             Intent update = new Intent(this, OverlayService.class);
             update.setAction(OverlayService.ACTION_CONFIG);
             startServiceCompat(update);
