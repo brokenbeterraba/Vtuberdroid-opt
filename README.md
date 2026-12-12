@@ -1,22 +1,20 @@
 # VtuberDroid Opt
 
-A lightweight Android VTuber overlay prototype. The first milestone focuses on a native Android control screen, a floating overlay, a low-allocation spring motion helper, optional microphone/camera capture, and model discovery from `/storage/emulated/0/vtuberdroid`.
+A lightweight Android Live2D overlay. The app uses native Android controls and a transparent SurfaceView; the model runtime and GPU renderer are native Rust/C++.
 
-## Current prototype boundary
+## Current implementation
 
-- Native Android widgets; no Compose, Unity, Flutter, or bundled UI framework.
-- Overlay window supports edit/drag/scale and touch-through mode.
-- PNG images can be shown as lightweight placeholder avatars.
-- `.model3.json` files are discovered and listed, but Cubism-compatible model rendering is **not yet integrated** in this first prototype.
-- Microphone and front-camera capture are independent switches and are stopped when disabled.
-- Camera capture is capped to a small analysis stream; frames are discarded as soon as possible.
-- No user model assets are bundled.
+- Native Android control interface (no Compose, Flutter, Unity, or WebView).
+- Floating SurfaceView overlay with drag, scaling, and touch-through mode.
+- Mocari 0.4.3 (MIT) loads Cubism-compatible model3 JSON, MOC3 geometry, textures, motions, physics and pose sidecars.
+- Vulkan/wgpu renders model geometry, clipping masks and blend modes. The overlay surface is cleared to transparent before model drawing.
+- Mocari ModelAnimator evaluates the model's physics, starts an idle/first available motion, and provides eye-blink, breath and lip-sync controllers.
+- Microphone RMS is passed to the model's LipSync controller.
+- Camera capture uses a small YUV stream and discards stale frames. Facial landmark tracking is not connected yet.
+- PNG textures are downsampled to at most 1024 px per side, with an aggregate decoded texture memory budget of 32 MiB.
+- The library lists model3 JSON entry points only; textures, motions and physics files stay grouped inside their model directory.
 
-## Build
-
-The GitHub Actions workflow builds a debug APK and uploads it as an artifact. Open the Actions tab and select the latest `Android debug APK` workflow run.
-
-## Device model folder
+## Model folder
 
 Create:
 
@@ -24,8 +22,32 @@ Create:
 /storage/emulated/0/vtuberdroid/
 ```
 
-Put PNG test avatars or Live2D model folders there. The app scans recursively for PNGs and `*.model3.json`. On Android 11+, grant the app the Android “All files access” permission so it can read this exact root folder.
+Place each model folder beneath this directory. The model3 JSON is the library entry point, and its referenced MOC3, texture, physics, pose, motion and expression files must remain at the relative paths declared by that JSON.
+
+Example:
+
+```
+vtuberdroid/
+  Hiyori/
+    Hiyori.model3.json
+    Hiyori.moc3
+    Hiyori.physics3.json
+    textures/
+      texture_00.png
+    motions/
+      idle.motion3.json
+```
+
+The scanner displays one item for each model3 JSON. It does not display texture PNGs as separate characters.
+
+On Android, grant storage read/write permission to access this shared folder. No model assets are bundled with the project; use only models you are licensed to use.
+
+## Build
+
+GitHub Actions compiles the Rust engine for arm64-v8a, then builds the Android APK. Open the Actions tab and download the artifact named VtuberDroid-Opt-debug.
+
+The native renderer currently requires Vulkan and Android API 24 or later. The CI result proves successful compilation and APK packaging, not real-device rendering for every model/GPU.
 
 ## Engineering notes
 
-See [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md) for the exact dependencies and features actually used. Candidate runtimes are not recorded as integrated until they are present in the build and verified.
+See [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md) for the exact integrated dependencies, memory limits and known gaps.
