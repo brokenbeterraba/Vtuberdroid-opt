@@ -8,7 +8,6 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.widget.Button;
@@ -31,6 +30,8 @@ public final class MainActivity extends Activity {
     private static final int REQ_MIC = 12;
     private static final int REQ_OVERLAY = 13;
     private static final String ROOT_PATH = "/storage/emulated/0/vtuberdroid";
+    private static final int MAX_MODELS = 200;
+    private static final int MAX_SCAN_DEPTH = 7;
 
     private TextView status;
     private LinearLayout modelList;
@@ -62,7 +63,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Overlay leve • controles nativos • protótipo");
+        subtitle.setText("Live2D nativo • overlay transparente • baixo consumo");
         subtitle.setTextSize(13);
         subtitle.setTextColor(Color.DKGRAY);
         root.addView(subtitle);
@@ -89,7 +90,7 @@ public final class MainActivity extends Activity {
         root.addView(cameraSwitch);
 
         micSwitch = new Switch(this);
-        micSwitch.setText("Microfone (movimento de fala)");
+        micSwitch.setText("Microfone (lip sync por volume)");
         micSwitch.setTextColor(Color.BLACK);
         micSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (checked && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -145,7 +146,7 @@ public final class MainActivity extends Activity {
         root.addView(status);
 
         TextView modelsTitle = new TextView(this);
-        modelsTitle.setText("Modelos encontrados");
+        modelsTitle.setText("Modelos Live2D");
         modelsTitle.setTextSize(18);
         modelsTitle.setTextColor(Color.rgb(38, 31, 46));
         root.addView(modelsTitle);
@@ -155,7 +156,7 @@ public final class MainActivity extends Activity {
         root.addView(modelList);
 
         TextView foot = new TextView(this);
-        foot.setText("Nesta primeira build, PNG pode ser exibido no overlay. Arquivos .model3.json são detectados, mas o renderizador Cubism ainda será integrado.");
+        foot.setText("Cada entrada representa um arquivo .model3.json. Texturas, motions, expressions e physics pertencem ao modelo e não aparecem como personagens separados.");
         foot.setTextSize(12);
         foot.setTextColor(Color.DKGRAY);
         foot.setPadding(0, dp(16), 0, dp(8));
@@ -172,6 +173,10 @@ public final class MainActivity extends Activity {
     }
 
     private void startOverlay() {
+        if (selectedModelPath == null || selectedModelPath.isEmpty()) {
+            Toast.makeText(this, "Selecione um modelo Live2D primeiro.", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (!Settings.canDrawOverlays(this)) {
             Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:" + getPackageName()));
@@ -183,13 +188,11 @@ public final class MainActivity extends Activity {
             ensureStorageAccess();
             return;
         }
-        File root = new File(ROOT_PATH);
-        if (!root.exists()) root.mkdirs();
         Intent i = new Intent(this, OverlayService.class);
         i.setAction(OverlayService.ACTION_START);
         i.putExtra(OverlayService.EXTRA_MODEL, selectedModelPath);
         startServiceCompat(i);
-        status.setText("Overlay solicitado. PNG: imagem; Live2D: detectado, motor pendente.");
+        status.setText("Inicializando modelo: " + new File(selectedModelPath).getName());
     }
 
     private void sendBoolean(String action, boolean value) {
@@ -242,54 +245,108 @@ public final class MainActivity extends Activity {
         File root = new File(ROOT_PATH);
         if (!root.exists()) root.mkdirs();
         List<File> found = new ArrayList<>();
-        scan(root, found, 0);
-        Collections.sort(found, Comparator.comparing(f ->
-                f.getName().toLowerCase().endsWith(".model3.json") ? "0" + f.getName() : "1" + f.getName()));
+        scanForModels(root, found, 0);
+        Collections.sort(found, Comparator.comparing(this::modelDisplayName,
+                String.CASE_INSENSITIVE_ORDER));
 
         if (found.isEmpty()) {
-            status.setText("Pasta: " + ROOT_PATH + "\nNenhum PNG ou .model3.json encontrado.");
+            selectedModelPath = null;
+            status.setText("Pasta: " + ROOT_PATH + "\nNenhum arquivo .model3.json encontrado.");
             return;
         }
 
-        status.setText("Pasta: " + ROOT_PATH + "\nEncontrados: " + found.size());
-        for (File f : found) {
-            boolean isPng = f.getName().toLowerCase().endsWith(".png");
-            Button item = button(f.getName() + (isPng
-                    ? "  • imagem de avatar" : "  • modelo Live2D detectado"));
+        status.setText("Pasta: " + ROOT_PATH + "\nModelos encontrados: " + found.size()
+                + (found.size() >= MAX_MODELS ? " (limite de segurança)" : ""));
+        for (File modelFile : found) {
+            String displayName = modelDisplayName(modelFile);
+            String relative = relativePath(root, modelFile.getParentFile());
+            String label = relative.isEmpty() || relative.equals(displayName)
+                    ? displayName : displayName + "  •  " + relative;
+            Button item = button(label);
             item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             item.setOnClickListener(v -> {
-                selectedModelPath = f.getAbsolutePath();
-                if (isPng) {
-                    sendModel(selectedModelPath);
-                    Toast.makeText(this, "Imagem selecionada para o overlay", Toast.LENGTH_SHORT).show();
-                } else {
-                    Toast.makeText(this, "Modelo detectado. O motor Cubism ainda não está ligado nesta build.", Toast.LENGTH_LONG).show();
+                selectedModelPath = modelFile.getAbsolutePath();
+                status.setText("Selecionado: " + label + "\nToque em Iniciar personagem flutuante.");
+                for (int i = 0; i < modelList.getChildCount(); i++) {
+                    modelList.getChildAt(i).setAlpha(modelList.getChildAt(i) == item ? 1.0f : 0.78f);
                 }
             });
             modelList.addView(item);
         }
     }
 
-    private void sendModel(String path) {
-        Intent i = new Intent(this, OverlayService.class);
-        i.setAction(OverlayService.ACTION_MODEL);
-        i.putExtra(OverlayService.EXTRA_MODEL, path);
-        startServiceCompat(i);
-    }
+    /**
+     * A directory containing one or more model3 entry points is a model
+     * package. Add only those entry points and do not descend into its
+     * textures/motions/physics folders, so texture PNG files are never
+     * presented as standalone avatars.
+     */
+    private void scanForModels(File directory, List<File> out, int depth) {
+        if (directory == null || depth > MAX_SCAN_DEPTH || out.size() >= MAX_MODELS
+                || !directory.isDirectory() || directory.isHidden()) return;
 
-    private void scan(File dir, List<File> out, int depth) {
-        if (depth > 5 || out.size() >= 300 || dir == null || !dir.isDirectory()) return;
-        File[] children = dir.listFiles();
+        File[] children = directory.listFiles();
         if (children == null) return;
+        List<File> modelFiles = new ArrayList<>();
+        List<File> childDirectories = new ArrayList<>();
+
         for (File child : children) {
-            if (out.size() >= 300) return;
-            if (child.isDirectory() && !child.isHidden()) {
-                scan(child, out, depth + 1);
-            } else if (child.isFile()) {
-                String n = child.getName().toLowerCase();
-                if (n.endsWith(".png") || n.endsWith(".model3.json")) out.add(child);
+            if (child.isFile() && child.getName().toLowerCase().endsWith(".model3.json")) {
+                modelFiles.add(child);
+            } else if (child.isDirectory() && !child.isHidden() && !isAssetDirectory(child.getName())) {
+                childDirectories.add(child);
             }
         }
+
+        if (!modelFiles.isEmpty()) {
+            for (File modelFile : modelFiles) {
+                if (out.size() >= MAX_MODELS) break;
+                out.add(modelFile);
+            }
+            return;
+        }
+
+        Collections.sort(childDirectories, Comparator.comparing(File::getName,
+                String.CASE_INSENSITIVE_ORDER));
+        for (File childDirectory : childDirectories) {
+            if (out.size() >= MAX_MODELS) return;
+            scanForModels(childDirectory, out, depth + 1);
+        }
+    }
+
+    private boolean isAssetDirectory(String name) {
+        String value = name.toLowerCase();
+        return value.equals("textures") || value.equals("texture")
+                || value.equals("motions") || value.equals("motion")
+                || value.equals("expressions") || value.equals("expression")
+                || value.equals("physics") || value.equals("pose")
+                || value.equals("sounds") || value.equals("sound")
+                || value.equals("cache") || value.equals("thumbnail")
+                || value.equals("thumbnails");
+    }
+
+    private String modelDisplayName(File modelFile) {
+        String name = modelFile.getName();
+        String suffix = ".model3.json";
+        if (name.toLowerCase().endsWith(suffix)) {
+            name = name.substring(0, name.length() - suffix.length());
+        }
+        if (name.equalsIgnoreCase("model3") || name.isEmpty()) {
+            File parent = modelFile.getParentFile();
+            if (parent != null) return parent.getName();
+        }
+        return name;
+    }
+
+    private String relativePath(File root, File directory) {
+        if (directory == null) return "";
+        String rootPath = root.getAbsolutePath();
+        String directoryPath = directory.getAbsolutePath();
+        if (directoryPath.equals(rootPath)) return "";
+        if (directoryPath.startsWith(rootPath + File.separator)) {
+            return directoryPath.substring(rootPath.length() + 1);
+        }
+        return directory.getName();
     }
 
     @Override
