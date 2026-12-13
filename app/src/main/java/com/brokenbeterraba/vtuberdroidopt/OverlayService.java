@@ -2076,7 +2076,7 @@ public final class OverlayService extends Service {
         if (now - lastFaceDiagnosticsTimestamp >= 1500L) {
             lastFaceDiagnosticsTimestamp = now;
             VtuberLog.i("FaceTrack", String.format(java.util.Locale.US,
-                    "pose=(%.1f,%.1f,%.1f) matrix3x3=[%.3f,%.3f,%.3f;%.3f,%.3f,%.3f;%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d delegate=%s gaze=(%.2f,%.2f) eyeVisibility=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f mouthGeom=%.2f blendshapes=%s smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
+                    "pose=(%.1f,%.1f,%.1f) matrix3x3=[%.3f,%.3f,%.3f;%.3f,%.3f,%.3f;%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d delegate=%s gaze=(%.2f,%.2f) eyeVisibility=(%.2f,%.2f) blink=(%.2f,%.2f) jaw=%.2f mouthGeom=%.2f blendshapes=%s smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
                     yaw, pitch, roll,
                     matrix != null && matrix.length >= 16 ? matrix[0] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[4] : 0.0f,
@@ -2089,7 +2089,7 @@ public final class OverlayService extends Service {
                     matrix != null && matrix.length >= 16 ? matrix[10] : 0.0f,
                     lastInferenceRotation, deviceOrientationDegrees, getDisplayRotationDegrees(),
                     faceLandmarkerGpuActive ? "GPU" : "CPU", gazeX, gazeY, leftEyeVisibility, rightEyeVisibility,
-                    blinkLeft, blinkRight, blinkLeftAdjusted, blinkRightAdjusted,
+                    blinkLeft, blinkRight,
                     jaw, mouthLandmarkOpen, hasBlendshapes ? "yes" : "no",
                     smile, frown, mouthPress, noseSneer, browLeft, browRight,
                     squintLeft, squintRight, expressionBaselineReady ? "ready" : "calibrating"));
@@ -2112,37 +2112,6 @@ public final class OverlayService extends Service {
         // Some MediaPipe model bundles do not emit visibility. Unknown must not
         // be interpreted as occluded; the normal two-eye tracking path remains.
         return count == 0 ? -1.0f : total / count;
-    }
-
-    private float eyeAspectRatio(List<NormalizedLandmark> points,
-                                 int outer, int upperOuter, int upperInner,
-                                 int inner, int lowerInner, int lowerOuter) {
-        if (points == null || points.size() <= Math.max(Math.max(outer, upperOuter),
-                Math.max(Math.max(upperInner, inner), Math.max(lowerInner, lowerOuter)))) {
-            return -1.0f;
-        }
-        float horizontal = landmarkDistance(points.get(outer), points.get(inner));
-        if (horizontal < 0.0001f) return -1.0f;
-        float verticalA = landmarkDistance(points.get(upperOuter), points.get(lowerOuter));
-        float verticalB = landmarkDistance(points.get(upperInner), points.get(lowerInner));
-        return (verticalA + verticalB) / (2.0f * horizontal);
-    }
-
-    private float landmarkDistance(NormalizedLandmark a, NormalizedLandmark b) {
-        float dx = a.x() - b.x();
-        float dy = a.y() - b.y();
-        return (float) Math.sqrt(dx * dx + dy * dy);
-    }
-
-    private float correctBlinkByEyeGeometry(float blinkScore, float ear) {
-        if (!Float.isFinite(ear) || ear < 0.0f) return blinkScore;
-        // Eye landmarks can be inferred through bangs, glasses or partial eyelid
-        // occlusion. Geometry is therefore a soft veto, never an absolute one:
-        // it may damp a contradictory blink slightly, but cannot erase it.
-        float openness = clamp((ear - 0.10f) / 0.18f, 0.0f, 1.0f);
-        float geometryConfidence = clamp((openness - 0.78f) / 0.22f, 0.0f, 1.0f);
-        float keep = 1.0f - 0.35f * geometryConfidence;
-        return clamp(blinkScore * keep, 0.0f, 1.0f);
     }
 
     private void updateExpressionNeutralBaseline(Map<String, Float> blend) {
