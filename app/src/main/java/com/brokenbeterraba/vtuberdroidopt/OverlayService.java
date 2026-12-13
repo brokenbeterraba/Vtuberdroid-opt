@@ -1480,6 +1480,8 @@ public final class OverlayService extends Service {
                             }
                             FaceLandmarker detector = faceLandmarker;
                             if (detector == null) return;
+                            lastInferenceFrameWidth = frameBitmap.getWidth();
+                            lastInferenceFrameHeight = frameBitmap.getHeight();
                             mpImage = new BitmapImageBuilder(frameBitmap).build();
                             ImageProcessingOptions processingOptions = ImageProcessingOptions.builder()
                                     .setRotationDegrees(frameRotation)
