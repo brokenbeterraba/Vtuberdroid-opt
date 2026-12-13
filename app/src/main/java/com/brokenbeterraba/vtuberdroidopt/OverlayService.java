@@ -81,6 +81,11 @@ public final class OverlayService extends Service {
     static final String ACTION_CAMERA = "vtuberdroid.CAMERA";
     static final String ACTION_MIC = "vtuberdroid.MIC";
     static final String ACTION_CONFIG = "vtuberdroid.CONFIG";
+    static final String ACTION_EXPRESSION = "vtuberdroid.EXPRESSION";
+    static final String ACTION_MOTION = "vtuberdroid.MOTION";
+    static final String ACTION_STOP_EXPRESSIONS = "vtuberdroid.STOP_EXPRESSIONS";
+    static final String ACTION_STOP_MOTIONS = "vtuberdroid.STOP_MOTIONS";
+    static final String EXTRA_ASSET_PATH = "asset_path";
     static final String EXTRA_MODEL = "model_path";
     static final String EXTRA_SCALE = "scale";
     static final String EXTRA_ENABLED = "enabled";
@@ -149,6 +154,10 @@ public final class OverlayService extends Service {
     private native void nativeStop();
     private native void nativeResize(int width, int height);
     private native void nativeSetLipSync(float level);
+    private native void nativePlayExpression(String path);
+    private native void nativePlayMotion(String path);
+    private native void nativeStopExpressions();
+    private native void nativeStopMotions();
     private native void nativeSetFaceTracking(boolean enabled, float yaw, float pitch, float roll,
                                               float leftEyeOpen, float rightEyeOpen,
                                               float gazeX, float gazeY, float mouthOpen,
@@ -585,6 +594,26 @@ public final class OverlayService extends Service {
             selectedModelPath = intent.getStringExtra(EXTRA_MODEL);
             ensureOverlay();
             restartRenderEngine();
+        } else if (ACTION_EXPRESSION.equals(action)) {
+            String path = intent.getStringExtra(EXTRA_ASSET_PATH);
+            if (nativeLoaded && renderThread != null && renderThread.isAlive() && path != null) {
+                nativePlayExpression(path);
+                VtuberLog.i("ModelAnimation", "Expression queued: " + path);
+            } else {
+                VtuberLog.w("ModelAnimation", "Expression request ignored: overlay renderer is not running");
+            }
+        } else if (ACTION_MOTION.equals(action)) {
+            String path = intent.getStringExtra(EXTRA_ASSET_PATH);
+            if (nativeLoaded && renderThread != null && renderThread.isAlive() && path != null) {
+                nativePlayMotion(path);
+                VtuberLog.i("ModelAnimation", "Motion queued: " + path);
+            } else {
+                VtuberLog.w("ModelAnimation", "Motion request ignored: overlay renderer is not running");
+            }
+        } else if (ACTION_STOP_EXPRESSIONS.equals(action)) {
+            if (nativeLoaded && renderThread != null && renderThread.isAlive()) nativeStopExpressions();
+        } else if (ACTION_STOP_MOTIONS.equals(action)) {
+            if (nativeLoaded && renderThread != null && renderThread.isAlive()) nativeStopMotions();
         } else if (ACTION_CAMERA.equals(action)) {
             cameraDesiredEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
             AppSettings.prefs(this).edit().putBoolean(AppSettings.CAMERA_ENABLED, cameraDesiredEnabled).apply();
