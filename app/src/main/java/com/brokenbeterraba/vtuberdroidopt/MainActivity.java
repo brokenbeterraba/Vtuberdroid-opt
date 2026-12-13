@@ -179,7 +179,7 @@ public final class MainActivity extends Activity {
 
         touchSwitch = new Switch(this);
         touchSwitch.setText("Ignorar toques (pass-through)");
-        touchSwitch.setTextColor(Color.BLACK);
+        touchSwitch.setTextColor(ThemeHelper.primaryText(this));
         touchSwitch.setOnCheckedChangeListener((b, checked) ->
                 sendBoolean(OverlayService.ACTION_TOUCH, checked));
         root.addView(touchSwitch);
@@ -188,7 +188,7 @@ public final class MainActivity extends Activity {
                 getSharedPreferences("vtuberdroid_touch", MODE_PRIVATE);
         touchGazeSwitch = new Switch(this);
         touchGazeSwitch.setText("Olhar acompanha onde toco na tela (opcional / ADB)");
-        touchGazeSwitch.setTextColor(Color.BLACK);
+        touchGazeSwitch.setTextColor(ThemeHelper.primaryText(this));
         touchGazeSwitch.setChecked(touchPreferences.getBoolean("gaze_enabled", false));
         touchGazeSwitch.setOnCheckedChangeListener((b, checked) -> {
             touchPreferences.edit().putBoolean("gaze_enabled", checked).apply();
@@ -217,7 +217,7 @@ public final class MainActivity extends Activity {
                 getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE);
         int initialScalePercent = Math.round(overlayPrefs.getFloat("scale", 1.0f) * 100.0f);
         scaleLabel.setText("Escala do personagem: " + initialScalePercent + "%");
-        scaleLabel.setTextColor(Color.DKGRAY);
+        scaleLabel.setTextColor(ThemeHelper.secondaryText(this));
         root.addView(scaleLabel);
 
         SeekBar scale = new SeekBar(this);
@@ -281,7 +281,7 @@ public final class MainActivity extends Activity {
         TextView foot = new TextView(this);
         foot.setText("Cada entrada representa um arquivo .model3.json. Texturas, motions, expressions e physics pertencem ao modelo e não aparecem como personagens separados.");
         foot.setTextSize(12);
-        foot.setTextColor(Color.DKGRAY);
+        foot.setTextColor(ThemeHelper.secondaryText(this));
         foot.setPadding(0, dp(16), 0, dp(8));
         root.addView(foot);
 
@@ -526,7 +526,7 @@ public final class MainActivity extends Activity {
                 String ids = expressionParameterSummary(expression);
                 parameters.setText(ids.isEmpty() ? "Parâmetros: não identificados" : "Parâmetros: " + ids);
                 parameters.setTextSize(11);
-                parameters.setTextColor(Color.DKGRAY);
+                parameters.setTextColor(ThemeHelper.secondaryText(this));
                 textColumn.addView(fileName);
                 textColumn.addView(parameters);
                 row.addView(textColumn, new LinearLayout.LayoutParams(
