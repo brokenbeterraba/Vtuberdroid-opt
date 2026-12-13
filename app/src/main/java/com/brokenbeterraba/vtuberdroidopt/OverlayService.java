@@ -578,8 +578,18 @@ public final class OverlayService extends Service {
         } else if (ACTION_SCALE.equals(action)) {
             scale = Math.max(0.5f, Math.min(2.0f,
                     intent.getFloatExtra(EXTRA_SCALE, 1.0f)));
-            saveOverlayPlacement();
-            updateOverlaySize();
+            if (windowParams != null) {
+                saveOverlayPlacement();
+                updateOverlaySize();
+            } else {
+                getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE).edit()
+                        .putFloat("scale", scale).apply();
+                if (renderThread == null && cameraThread == null && !micRunning) {
+                    stopForeground(true);
+                    stopSelf();
+                    return START_NOT_STICKY;
+                }
+            }
         } else if (ACTION_RESET_POSITION.equals(action)) {
             scale = 1.0f;
             if (windowParams != null) {
