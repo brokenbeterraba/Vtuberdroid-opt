@@ -16,6 +16,7 @@ public final class FaceTrackDiagnostics {
     private static boolean enabled;
     private static Bitmap frame;
     private static float[] points;
+    private static int[] pointIndices;
     private static Map<String, Float> blendshapes = new HashMap<>();
     private static int rotation, sourceWidth, sourceHeight;
     private static String state = "Aguardando câmera";
@@ -31,6 +32,7 @@ public final class FaceTrackDiagnostics {
                 if (frame != null && !frame.isRecycled()) frame.recycle();
                 frame = null;
                 points = null;
+                pointIndices = null;
                 blendshapes.clear();
                 state = "Diagnóstico pausado";
             } else {
@@ -63,28 +65,32 @@ public final class FaceTrackDiagnostics {
             sourceWidth = width;
             sourceHeight = height;
             points = null;
+            pointIndices = null;
             blendshapes.clear();
             resultAtMs = android.os.SystemClock.elapsedRealtime();
             state = "INFERÊNCIA CONCLUÍDA — NENHUM ROSTO";
         }
     }
 
-    public static void publishFace(List<NormalizedLandmark> landmarks, Map<String, Float> values,
-                                   int inputRotation, int width, int height,
-                                   float headYaw, float headPitch, float headRoll) {
+    public static void publishFace(List<NormalizedLandmark> landmarks, int maxDisplayedPoints,
+                                   Map<String, Float> values, int inputRotation,
+                                   int width, int height, float headYaw, float headPitch, float headRoll) {
         synchronized (LOCK) {
             if (!enabled) return;
             if (landmarks == null || landmarks.isEmpty()) {
                 points = null;
                 state = "INFERÊNCIA CONCLUÍDA — NENHUM ROSTO";
             } else {
-                float[] xy = new float[landmarks.size() * 2];
-                for (int i = 0; i < landmarks.size(); i++) {
-                    xy[i * 2] = landmarks.get(i).x();
-                    xy[i * 2 + 1] = landmarks.get(i).y();
+                int[] selectedIndices = selectPointIndices(landmarks.size(), maxDisplayedPoints);
+                float[] xy = new float[selectedIndices.length * 2];
+                for (int i = 0; i < selectedIndices.length; i++) {
+                    NormalizedLandmark landmark = landmarks.get(selectedIndices[i]);
+                    xy[i * 2] = landmark.x();
+                    xy[i * 2 + 1] = landmark.y();
                 }
                 points = xy;
-                state = "ROSTO DETECTADO — " + landmarks.size() + " pontos";
+                pointIndices = selectedIndices;
+                state = "ROSTO DETECTADO — " + selectedIndices.length + "/" + landmarks.size() + " pontos";
             }
             blendshapes = values == null ? new HashMap<>() : new HashMap<>(values);
             rotation = normalize(inputRotation);
@@ -137,7 +143,9 @@ public final class FaceTrackDiagnostics {
                 if (points != null) {
                     Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
                     for (int i = 0; i + 1 < points.length; i += 2) {
-                        int index = i / 2;
+                        int pointPosition = i / 2;
+                        int index = pointIndices != null && pointPosition < pointIndices.length
+                                ? pointIndices[pointPosition] : pointPosition;
                         dot.setColor(isEye(index) ? Color.YELLOW
                                 : isMouth(index) ? Color.MAGENTA
                                 : isNose(index) ? Color.GREEN : Color.CYAN);
@@ -172,6 +180,47 @@ public final class FaceTrackDiagnostics {
             canvas.drawText("Quadro " + age(now, frameAtMs) + " • resultado "
                     + age(now, resultAtMs), 20, viewHeight - 5, paint);
         }
+    }
+
+    /**
+     * Select a stable subset for the diagnostic canvas while always retaining
+     * the eye, mouth and nose landmarks used to color the important regions.
+     * MediaPipe itself still computes its fixed 478-point mesh.
+     */
+    private static int[] selectPointIndices(int total, int requested) {
+        int target = Math.max(0, Math.min(total, requested));
+        if (target >= total) {
+            int[] all = new int[total];
+            for (int i = 0; i < total; i++) all[i] = i;
+            return all;
+        }
+        boolean[] selected = new boolean[total];
+        int[] required = {
+                33, 133, 362, 263, 385, 387, 373, 380, 160, 158, 153, 144,
+                13, 14, 61, 291, 78, 308, 82, 312, 1, 4, 5, 6, 19, 94
+        };
+        int count = 0;
+        for (int index : required) {
+            if (index >= 0 && index < total && !selected[index] && count < target) {
+                selected[index] = true;
+                count++;
+            }
+        }
+        int[] available = new int[Math.max(0, total - count)];
+        int cursor = 0;
+        for (int i = 0; i < total; i++) if (!selected[i]) available[cursor++] = i;
+        int remaining = target - count;
+        for (int i = 0; i < remaining; i++) {
+            int slot = (int) (((long) (2 * i + 1) * available.length) / (2L * remaining));
+            slot = Math.min(available.length - 1, Math.max(0, slot));
+            selected[available[slot]] = true;
+        }
+        int[] result = new int[target];
+        cursor = 0;
+        for (int i = 0; i < total && cursor < result.length; i++) {
+            if (selected[i]) result[cursor++] = i;
+        }
+        return result;
     }
 
     private static void drawValue(Canvas canvas, Paint paint, String label,

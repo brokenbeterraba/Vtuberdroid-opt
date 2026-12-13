@@ -86,6 +86,7 @@ public final class MainActivity extends Activity {
         appliedLanguage = AppSettings.language(this);
         super.onCreate(state);
         AppSettings.migrateStable020CameraDefault(this);
+        AppSettings.migrateProfileTextureAndPointDefaults(this);
         VtuberLog.initialize(this);
         VtuberLog.i("MainActivity", "Application started; Android API="
                 + Build.VERSION.SDK_INT + ", device=" + Build.MANUFACTURER + " " + Build.MODEL);
@@ -101,9 +102,9 @@ public final class MainActivity extends Activity {
     private void showCameraResolutionSetup() {
         final String[] profiles = {"Economia de bateria", "Desempenho", "Qualidade"};
         final String[] descriptions = {
-                "Economia de bateria\nMenor resolução de rastreamento e 15 FPS para economizar recursos.",
-                "Desempenho\nCaptura reduzida para tentar manter o rastreamento em 60 FPS.",
-                "Qualidade\nUsa a maior resolução de câmera identificada e busca 60 FPS."
+                "Economia de bateria\nMenor resolução de rastreamento, 15 FPS e texturas de até 240 px para economizar recursos.",
+                "Desempenho\nCaptura reduzida para buscar 60 FPS e texturas de até 512 px. Os pontos da prévia podem ser ajustados em Avançado.",
+                "Qualidade\nUsa a maior resolução de câmera identificada e busca 60 FPS, mantendo o limite de textura configurado."
         };
         final int[] selected = {1};
         String current = AppSettings.string(this, AppSettings.TRACKING_PROFILE, "performance");

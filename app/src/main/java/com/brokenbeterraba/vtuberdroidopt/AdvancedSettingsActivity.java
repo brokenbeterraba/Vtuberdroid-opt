@@ -75,8 +75,8 @@ public final class AdvancedSettingsActivity extends Activity {
                 AppSettings.RENDER_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
         addSpinner(root, "FPS da física Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
                 AppSettings.PHYSICS_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
-        addSpinner(root, "Resolução máxima das texturas (4096 preserva texturas Live2D originais)", new String[]{"512 px", "1024 px", "2048 px", "4096 px (original)"},
-                AppSettings.TEXTURE_SIDE, new String[]{"512","1024","2048","4096"}, "2048");
+        addSpinner(root, "Resolução máxima das texturas (4096 preserva texturas Live2D originais)", new String[]{"240 px (economia)", "512 px", "1024 px", "2048 px", "4096 px (original)"},
+                AppSettings.TEXTURE_SIDE, new String[]{"240","512","1024","2048","4096"}, "2048");
         prefs.edit().putString(AppSettings.TEXTURE_BUDGET,
                 String.valueOf(AppSettings.textureBudget(this))).apply();
         addSpinner(root, "Orçamento de memória de texturas", new String[]{"32 MB", "64 MB (padrão)", "80 MB", "100 MB"},
@@ -124,6 +124,10 @@ public final class AdvancedSettingsActivity extends Activity {
         recenter.setTextColor(ThemeHelper.secondaryText(this));
         recenter.setChecked(AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true));
         root.addView(recenter);
+
+        addNote(root, "O modelo facial continua calculando a malha completa de 478 pontos para preservar olhos, boca, sobrancelhas e orientação da cabeça. Este ajuste controla somente quantos pontos são desenhados na pré-visualização de diagnóstico; não reduz a inferência interna do MediaPipe.");
+        addSeek(root, "Quantidade de pontos faciais na prévia (32–478)", AppSettings.MAX_TRACKING_LANDMARKS,
+                32, 478, AppSettings.maxTrackingLandmarks(this), " pontos");
 
         addNote(root, "Ferramentas de diagnóstico");
         Button preview = new Button(this);

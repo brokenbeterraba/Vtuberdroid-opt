@@ -1997,7 +1997,8 @@ public final class OverlayService extends Service {
         }
 
         List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
-        FaceTrackDiagnostics.publishFace(landmarks, blend, frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight, yaw, pitch, roll);
+        FaceTrackDiagnostics.publishFace(landmarks, AppSettings.maxTrackingLandmarks(this), blend,
+                frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight, yaw, pitch, roll);
 
         String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
         long interval = "2".equals(profile) ? 2000L : "5".equals(profile) ? 5000L

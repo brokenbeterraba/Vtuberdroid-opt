@@ -43,6 +43,7 @@ public final class AppSettings {
     public static final String APP_LANGUAGE = "app_language";
     public static final String TRACKING_PROFILE = "tracking_profile";
     public static final String MAX_EYE_OPEN = "max_eye_open";
+    public static final String MAX_TRACKING_LANDMARKS = "max_tracking_landmarks";
     private static boolean configLoaded;
     private static boolean writingConfig;
     private static SharedPreferences.OnSharedPreferenceChangeListener configListener;
@@ -132,7 +133,9 @@ public final class AppSettings {
             "Expressões (sobrancelhas, sorriso e olhos)","Suavização do movimento","Recalibração automática",
             "Detecção do rosto","Presença do rosto","Rastreamento do rosto","Resolução original","FPS original",
             "Perfil de rastreamento","Economia de bateria","Desempenho","Qualidade",
-            "Abertura máxima dos olhos (0 = sem limite)"
+            "Abertura máxima dos olhos (0 = sem limite)",
+            "Quantidade de pontos faciais na prévia (32–478)",
+            "O modelo ainda calcula os 478 pontos internamente; esta opção reduz apenas os pontos desenhados no diagnóstico."
         };
         String[] en = {
             "Home","Advanced","Start floating avatar","Stop overlay and tracking",
@@ -147,7 +150,9 @@ public final class AppSettings {
             "Mouth opening","Gaze direction","Expressions (eyebrows, smile and eyes)","Motion smoothing",
             "Automatic recentering","Face detection","Face presence","Face tracking","Original resolution","Original FPS",
             "Tracking profile","Battery saver","Performance","Quality",
-            "Maximum eye openness (0 = no limit)"
+            "Maximum eye openness (0 = no limit)",
+            "Face points in preview (32–478)",
+            "The model still computes all 478 points internally; this option only reduces the points drawn in diagnostics."
         };
         String[] es = {
             "Inicio","Avanzado","Iniciar avatar flotante","Detener overlay y seguimiento",
@@ -162,7 +167,9 @@ public final class AppSettings {
             "Parpadeo","Apertura de boca","Dirección de la mirada","Expresiones (cejas, sonrisa y ojos)","Suavizado del movimiento",
             "Recentrado automático","Detección de rostro","Presencia del rostro","Seguimiento del rostro","Resolución original","FPS original",
             "Perfil de seguimiento","Ahorro de batería","Rendimiento","Calidad",
-            "Apertura máxima de los ojos (0 = sin límite)"
+            "Apertura máxima de los ojos (0 = sin límite)",
+            "Puntos faciales en la vista previa (32–478)",
+            "El modelo sigue calculando los 478 puntos internamente; esta opción solo reduce los puntos dibujados en el diagnóstico."
         };
         for (int i=0; i<pt.length; i++) if (pt[i].equals(source)) return "en".equals(lang) ? en[i] : es[i];
         return source;
@@ -198,19 +205,43 @@ public final class AppSettings {
             editor.putString(CAMERA_SIZE, "320x240")
                     .putString(CAMERA_FPS, "15")
                     .putString(RENDER_FPS, "15")
-                    .putString(PHYSICS_FPS, "15");
+                    .putString(PHYSICS_FPS, "15")
+                    .putString(TEXTURE_SIDE, "240")
+                    .putInt(MAX_TRACKING_LANDMARKS, 64);
         } else if ("quality".equals(selected)) {
             editor.putString(CAMERA_SIZE, maxSize)
                     .putString(CAMERA_FPS, "60")
                     .putString(RENDER_FPS, "60")
-                    .putString(PHYSICS_FPS, "60");
+                    .putString(PHYSICS_FPS, "60")
+                    .putInt(MAX_TRACKING_LANDMARKS, 478);
         } else {
             editor.putString(CAMERA_SIZE, "640x480")
                     .putString(CAMERA_FPS, "60")
                     .putString(RENDER_FPS, "60")
-                    .putString(PHYSICS_FPS, "30");
+                    .putString(PHYSICS_FPS, "30")
+                    .putString(TEXTURE_SIDE, "512")
+                    .putInt(MAX_TRACKING_LANDMARKS, 160);
         }
         editor.apply();
+    }
+
+    /** One-time migration: align existing installations with the new profile texture/preview defaults. */
+    public static void migrateProfileTextureAndPointDefaults(Context context) {
+        SharedPreferences preferences = prefs(context);
+        final String marker = "profile_texture_point_defaults_v1";
+        if (preferences.getBoolean(marker, false)) return;
+        String profile = preferences.getString(TRACKING_PROFILE, "performance");
+        SharedPreferences.Editor editor = preferences.edit();
+        if ("battery".equals(profile)) {
+            editor.putString(TEXTURE_SIDE, "240")
+                    .putInt(MAX_TRACKING_LANDMARKS, 64);
+        } else if ("quality".equals(profile)) {
+            editor.putInt(MAX_TRACKING_LANDMARKS, 478);
+        } else {
+            editor.putString(TEXTURE_SIDE, "512")
+                    .putInt(MAX_TRACKING_LANDMARKS, 160);
+        }
+        editor.putBoolean(marker, true).apply();
     }
 
     public static SharedPreferences prefs(Context c) {
@@ -260,6 +291,10 @@ public final class AppSettings {
     /** 0 disables the cap; otherwise eye openness is capped to this percentage. */
     public static int maxEyeOpen(Context c) {
         return Math.max(0, Math.min(100, integer(c, MAX_EYE_OPEN, 0)));
+    }
+    /** Number of facial landmarks forwarded to the diagnostic preview, not the MediaPipe inference mesh. */
+    public static int maxTrackingLandmarks(Context c) {
+        return Math.max(32, Math.min(478, integer(c, MAX_TRACKING_LANDMARKS, 478)));
     }
     public static float blinkLinkAngle(Context c) {
         return integer(c, BLINK_LINK_ANGLE, 28);
