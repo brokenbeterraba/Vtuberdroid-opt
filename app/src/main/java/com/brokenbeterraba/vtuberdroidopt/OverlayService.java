@@ -195,6 +195,8 @@ public final class OverlayService extends Service {
     private ComponentCallbacks orientationCallbacks;
     private OrientationEventListener faceOrientationListener;
     private volatile int deviceOrientationDegrees = -1;
+    private int pendingDeviceOrientationDegrees = -1;
+    private long pendingDeviceOrientationSinceMs;
 
     private AudioRecord audioRecord;
     private Thread audioThread;
@@ -462,13 +464,7 @@ public final class OverlayService extends Service {
         faceOrientationListener = new OrientationEventListener(this) {
             @Override public void onOrientationChanged(int orientation) {
                 if (orientation == ORIENTATION_UNKNOWN) return;
-                int quantized = (((orientation + 45) / 90) * 90) % 360;
-                if (quantized != deviceOrientationDegrees) {
-                    int previous = deviceOrientationDegrees;
-                    deviceOrientationDegrees = quantized;
-                    VtuberLog.i("CameraOrientation", "Physical orientation changed "
-                            + previous + " -> " + quantized + " degrees");
-                }
+                updateStablePhysicalOrientation(orientation);
             }
         };
         lastLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
@@ -1377,6 +1373,7 @@ public final class OverlayService extends Service {
                     final Bitmap frameBitmap = bitmap;
                     bitmap = null;
                     if (!isCameraGenerationCurrent(token, ownerThread, reader)) {
+                        recycleCameraFrame(bitmap);
                         faceFrameInFlight.set(false);
                         return;
                     }
@@ -1427,16 +1424,20 @@ public final class OverlayService extends Service {
                             if (mpImage != null) {
                                 try { mpImage.close(); } catch (Throwable ignored) { }
                             }
+                            // MPImage may recycle its backing Bitmap on close.
+                            // Recycle it ourselves only when ownership was not transferred.
+                            recycleCameraFrame(frameBitmap);
                             if (cameraGeneration == token) faceFrameInFlight.set(false);
                         }
                     });
                     if (!posted) {
+                        recycleCameraFrame(frameBitmap);
                         faceFrameInFlight.set(false);
                         VtuberLog.w("FaceTrack", "Inference worker rejected a camera frame");
                     }
                 } catch (Throwable error) {
                     if (image != null) try { image.close(); } catch (Throwable ignored) { }
-                    // frameBuffer owns reusable bitmap storage; do not recycle per frame.
+                    recycleCameraFrame(bitmap);
                     faceFrameInFlight.set(false);
                     VtuberLog.e("FaceTrack", "Could not copy/queue camera frame", error);
                 }
@@ -1579,32 +1580,74 @@ public final class OverlayService extends Service {
         return best;
     }
 
+    private void updateStablePhysicalOrientation(int rawDegrees) {
+        int normalized = ((rawDegrees % 360) + 360) % 360;
+        int candidate = (((normalized + 45) / 90) * 90) % 360;
+        long now = SystemClock.elapsedRealtime();
+
+        if (candidate == deviceOrientationDegrees) {
+            pendingDeviceOrientationDegrees = -1;
+            pendingDeviceOrientationSinceMs = 0L;
+            return;
+        }
+
+        // Hysteresis: do not switch at the 45-degree boundary. Require the
+        // sensor to be within 30 degrees of the new cardinal orientation.
+        int distance = Math.abs(normalized - candidate);
+        distance = Math.min(distance, 360 - distance);
+        if (distance > 30) return;
+
+        if (pendingDeviceOrientationDegrees != candidate) {
+            pendingDeviceOrientationDegrees = candidate;
+            pendingDeviceOrientationSinceMs = now;
+            return;
+        }
+
+        // A short debounce prevents sensor noise near diagonal positions from
+        // flipping the camera transform repeatedly while the phone is held still.
+        if (now - pendingDeviceOrientationSinceMs < 220L) return;
+
+        int previous = deviceOrientationDegrees;
+        deviceOrientationDegrees = candidate;
+        pendingDeviceOrientationDegrees = -1;
+        pendingDeviceOrientationSinceMs = 0L;
+        VtuberLog.i("CameraOrientation", "Stable physical orientation changed "
+                + previous + " -> " + candidate + " degrees");
+    }
+
     private int getCameraRotationDegrees(CameraCharacteristics characteristics) {
-        // The face image must follow the display's actual rotation, not merely
-        // the phone's physical attitude. These can differ when auto-rotate is
-        // locked or the user rotates only the app/display.
-        int rotation = 0;
-        try {
-            int display = windowManager.getDefaultDisplay().getRotation();
-            switch (display) {
-                case Surface.ROTATION_90: rotation = 90; break;
-                case Surface.ROTATION_180: rotation = 180; break;
-                case Surface.ROTATION_270: rotation = 270; break;
-                default: rotation = 0;
-            }
-        } catch (Throwable ignored) { }
         Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
         boolean front = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
-        // Camera2's sensor-to-display transform: front uses sensor - display,
-        // rear uses sensor + display. Rotation is applied by MediaPipe below.
-        int result = front
-                ? (cameraSensorOrientation - rotation + 360) % 360
-                : (cameraSensorOrientation + rotation) % 360;
+
+        // OrientationEventListener reports clockwise angles. The Camera2 sensor
+        // formula takes this direction into account: front = sensor + device,
+        // rear = sensor - device. This also works while auto-rotate is locked.
+        int physicalRotation = deviceOrientationDegrees;
+        int result;
+        if (physicalRotation >= 0) {
+            result = front
+                    ? (cameraSensorOrientation + physicalRotation) % 360
+                    : (cameraSensorOrientation - physicalRotation + 360) % 360;
+        } else {
+            // Fallback only when the physical orientation sensor is unavailable.
+            int displayRotation = 0;
+            try {
+                switch (windowManager.getDefaultDisplay().getRotation()) {
+                    case Surface.ROTATION_90: displayRotation = 90; break;
+                    case Surface.ROTATION_180: displayRotation = 180; break;
+                    case Surface.ROTATION_270: displayRotation = 270; break;
+                    default: displayRotation = 0;
+                }
+            } catch (Throwable ignored) { }
+            result = front
+                    ? (cameraSensorOrientation - displayRotation + 360) % 360
+                    : (cameraSensorOrientation + displayRotation) % 360;
+        }
         if (result != lastCameraRotation) {
             VtuberLog.i("CameraOrientation", "Input rotation=" + result
                     + " sensor=" + cameraSensorOrientation
-                    + " device=" + rotation
-                    + " source=display-rotation (physical-sensor=" + deviceOrientationDegrees + ")"
+                    + " physical-clockwise=" + deviceOrientationDegrees
+                    + " source=" + (deviceOrientationDegrees >= 0 ? "stable-physical-sensor" : "display-fallback")
                     + " facing=" + (front ? "front" : "back"));
             lastCameraRotation = result;
         }
@@ -1851,15 +1894,12 @@ public final class OverlayService extends Service {
         int width;
         int height;
         int[] pixels;
-        Bitmap bitmap;
 
         void ensureSize(int nextWidth, int nextHeight) {
-            if (bitmap != null && width == nextWidth && height == nextHeight) return;
-            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+            if (pixels != null && width == nextWidth && height == nextHeight) return;
             width = nextWidth;
             height = nextHeight;
             pixels = new int[Math.multiplyExact(nextWidth, nextHeight)];
-            bitmap = Bitmap.createBitmap(nextWidth, nextHeight, Bitmap.Config.ARGB_8888);
         }
     }
 
@@ -1909,8 +1949,16 @@ public final class OverlayService extends Service {
                 pixels[row * width + col] = 0xff000000 | (red << 16) | (green << 8) | blue;
             }
         }
-        reusable.bitmap.setPixels(pixels, 0, width, 0, 0, width, height);
-        return reusable.bitmap;
+        // BitmapImageBuilder transfers the Bitmap's lifetime to MPImage. Its
+        // close() recycles that Bitmap, so every submitted frame must own an
+        // independent Bitmap. Only the int[] staging buffer is reusable.
+        return Bitmap.createBitmap(pixels, 0, width, width, height, Bitmap.Config.ARGB_8888);
+    }
+
+    private static void recycleCameraFrame(Bitmap bitmap) {
+        if (bitmap != null && !bitmap.isRecycled()) {
+            try { bitmap.recycle(); } catch (RuntimeException ignored) { }
+        }
     }
 
     private int clamp255(int value) {
