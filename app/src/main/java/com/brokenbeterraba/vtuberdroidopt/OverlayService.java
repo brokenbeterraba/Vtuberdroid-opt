@@ -64,6 +64,8 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -215,6 +217,8 @@ public final class OverlayService extends Service {
     private volatile FaceLandmarker faceLandmarker;
     private volatile CameraDevice cameraDevice;
     private volatile CameraCaptureSession cameraSession;
+    private volatile CountDownLatch cameraSessionClosedLatch;
+    private volatile boolean cameraSessionCreatePending;
     private volatile ImageReader imageReader;
     private volatile long lastFaceTimestamp;
     private volatile long lastCameraFrameTimestamp;
@@ -321,12 +325,14 @@ public final class OverlayService extends Service {
         final HandlerThread faceThread;
         final Handler faceHandler;
         final ImageReader imageReader;
+        final CountDownLatch cameraSessionClosedLatch;
         CameraStop(HandlerThread cameraThread, HandlerThread faceThread, Handler faceHandler,
-                   ImageReader imageReader) {
+                   ImageReader imageReader, CountDownLatch cameraSessionClosedLatch) {
             this.cameraThread = cameraThread;
             this.faceThread = faceThread;
             this.faceHandler = faceHandler;
             this.imageReader = imageReader;
+            this.cameraSessionClosedLatch = cameraSessionClosedLatch;
         }
     }
 
@@ -1504,6 +1510,9 @@ public final class OverlayService extends Service {
                         }
                         cameraDevice = camera;
                         VtuberLog.i("Camera", "Camera opened; creating capture session");
+                        final CountDownLatch sessionClosed = new CountDownLatch(1);
+                        cameraSessionClosedLatch = sessionClosed;
+                        cameraSessionCreatePending = true;
                         camera.createCaptureSession(Collections.singletonList(reader.getSurface()),
                                 new CameraCaptureSession.StateCallback() {
                                     @Override public void onConfigured(CameraCaptureSession session) {
@@ -1514,6 +1523,7 @@ public final class OverlayService extends Service {
                                                 return;
                                             }
                                             cameraSession = session;
+                                            cameraSessionCreatePending = false;
                                             CaptureRequest.Builder request =
                                                     camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                                             request.addTarget(reader.getSurface());
@@ -1539,19 +1549,42 @@ public final class OverlayService extends Service {
                                             publishCameraStatus("WAITING_FRAMES", "Sessão configurada; aguardando os primeiros quadros da câmera.");
                                         } catch (Throwable error) {
                                             VtuberLog.e("Camera", "Could not configure repeating camera request", error);
-                                            try { session.close(); } catch (Throwable ignored) { }
+                                            cameraSession = session;
+                                            cameraSessionCreatePending = false;
+                                            try { session.close(); } catch (Throwable ignored) {
+                                                sessionClosed.countDown();
+                                            }
                                             stopCameraCaptureForGeneration(token);
                                         }
                                     }
 
                                     @Override public void onConfigureFailed(CameraCaptureSession session) {
                                         VtuberLog.e("Camera", "Camera capture session configuration failed", null);
-                                        try { session.close(); } catch (Throwable ignored) { }
+                                        // Keep the create-pending flag until onClosed is delivered,
+                                        // so teardown knows it must await this callback.
+                                        try { session.close(); } catch (Throwable ignored) {
+                                            sessionClosed.countDown();
+                                            cameraSessionCreatePending = false;
+                                        }
                                         stopCameraCaptureForGeneration(token);
+                                    }
+
+                                    @Override public void onClosed(CameraCaptureSession session) {
+                                        if (cameraSession == session) cameraSession = null;
+                                        if (cameraSessionClosedLatch == sessionClosed) {
+                                            cameraSessionCreatePending = false;
+                                        }
+                                        sessionClosed.countDown();
+                                        VtuberLog.i("Camera", "CameraCaptureSession.onClosed delivered");
                                     }
                                 }, ownerHandler);
                     } catch (Throwable error) {
                         VtuberLog.e("Camera", "Camera onOpened callback failed", error);
+                        CountDownLatch pendingClose = cameraSessionClosedLatch;
+                        if (pendingClose != null && cameraSessionCreatePending) {
+                            pendingClose.countDown();
+                            cameraSessionCreatePending = false;
+                        }
                         try { camera.close(); } catch (Throwable ignored) { }
                         stopCameraCaptureForGeneration(token);
                     }
@@ -2100,13 +2133,19 @@ public final class OverlayService extends Service {
         VtuberLog.i("Camera", "Stopping camera; next generation=" + cameraGeneration);
 
         CameraCaptureSession session = cameraSession;
+        boolean sessionClosePending = session != null || cameraSessionCreatePending;
+        CountDownLatch oldSessionClosedLatch = sessionClosePending
+                ? cameraSessionClosedLatch : null;
         cameraSession = null;
+        cameraSessionClosedLatch = null;
+        cameraSessionCreatePending = false;
         if (session != null) {
             try { session.stopRepeating(); } catch (Throwable error) {
                 VtuberLog.w("Camera", "stopRepeating: " + error);
             }
             try { session.close(); } catch (Throwable error) {
                 VtuberLog.w("Camera", "session.close: " + error);
+                if (oldSessionClosedLatch != null) oldSessionClosedLatch.countDown();
             }
         }
 
@@ -2141,9 +2180,8 @@ public final class OverlayService extends Service {
         HandlerThread oldCameraThread = cameraThread;
         cameraThread = null;
         cameraHandler = null;
-        if (oldCameraThread != null) {
-            try { oldCameraThread.quitSafely(); } catch (Throwable ignored) { }
-        }
+        // Keep the camera callback looper alive until CameraCaptureSession.onClosed
+        // has been delivered; otherwise Camera2 posts onClosed to a dead Handler.
 
         HandlerThread oldFaceThread = faceThread;
         Handler oldFaceHandler = faceHandler;
@@ -2153,11 +2191,29 @@ public final class OverlayService extends Service {
         freezePoseAndCloseEyes();
         // Pose/expression state is reset by the next inference worker after
         // this worker has been joined; do not race an in-flight result here.
-        return new CameraStop(oldCameraThread, oldFaceThread, oldFaceHandler, reader);
+        return new CameraStop(oldCameraThread, oldFaceThread, oldFaceHandler, reader,
+                oldSessionClosedLatch);
     }
 
     private void finishCameraStop(CameraStop stop) {
         if (stop == null) return;
+
+        // Wait briefly for Camera2's asynchronous close callback while its handler
+        // is still alive. Closing a session and immediately quitting its HandlerThread
+        // caused "sending message to a Handler on a dead thread" in the supplied logs.
+        if (stop.cameraSessionClosedLatch != null) {
+            try {
+                if (!stop.cameraSessionClosedLatch.await(1500L, TimeUnit.MILLISECONDS)) {
+                    VtuberLog.w("Camera", "Timed out waiting for CameraCaptureSession.onClosed; continuing safe teardown");
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                VtuberLog.w("Camera", "Interrupted while awaiting CameraCaptureSession.onClosed");
+            }
+        }
+        if (stop.cameraThread != null) {
+            try { stop.cameraThread.quitSafely(); } catch (Throwable ignored) { }
+        }
 
         // Stop frame production first. The camera worker only copies and queues
         // frames; once it exits, no new task can be submitted to FaceLandmarker.
