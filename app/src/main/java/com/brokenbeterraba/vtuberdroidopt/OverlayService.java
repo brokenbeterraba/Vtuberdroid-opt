@@ -43,6 +43,7 @@ import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.components.containers.Category;
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
 import com.google.mediapipe.tasks.core.BaseOptions;
+import com.google.mediapipe.tasks.core.Delegate;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
@@ -307,6 +308,10 @@ public final class OverlayService extends Service {
     private long lastFaceDiagnosticsTimestamp;
     private long lastRecenterTimestamp;
     private boolean faceBaselineReady;
+    private boolean faceTrackingLost;
+    private long faceLostAtMs;
+    private volatile boolean faceLandmarkerGpuActive;
+    private volatile boolean faceLandmarkerGpuUnavailable;
     private float faceBaseYaw, faceBasePitch, faceBaseRoll;
     // Accessed only by the serialized FaceLandmarker worker.
     private final Map<String, Float> neutralBlendshapeBaseline = new HashMap<>();
@@ -319,7 +324,7 @@ public final class OverlayService extends Service {
     private int lastInferenceRotation = -1;
 
     private static final int EXPRESSION_NEUTRAL_FRAMES = 18;
-    private static final int POSE_NEUTRAL_FRAMES = 18;
+    private static final int POSE_NEUTRAL_FRAMES = 8;
     private static final int MAX_CAMERA_RECOVERY_ATTEMPTS = 2;
 
     private static final class CameraStop {
@@ -1348,19 +1353,10 @@ public final class OverlayService extends Service {
             imageReader = reader;
             final AtomicBoolean faceFrameInFlight = new AtomicBoolean(false);
             final CameraFrameBuffer frameBuffer = new CameraFrameBuffer();
-            FaceLandmarker.FaceLandmarkerOptions faceOptions =
-                    FaceLandmarker.FaceLandmarkerOptions.builder()
-                            .setBaseOptions(BaseOptions.builder()
-                                    .setModelAssetPath("face_landmarker.task")
-                                    .build())
-                            .setRunningMode(RunningMode.VIDEO)
-                            .setNumFaces(1)
-                            .setMinFaceDetectionConfidence(AppSettings.faceDetectionConfidence(this))
-                            .setMinFacePresenceConfidence(AppSettings.facePresenceConfidence(this))
-                            .setMinTrackingConfidence(AppSettings.faceTrackingConfidence(this))
-                            .setOutputFaceBlendshapes(true)
-                            .setOutputFacialTransformationMatrixes(true)
-                            .build();
+            // Prefer GPU inference where supported, but keep a CPU options set
+            // ready so older/quirky Android drivers never prevent face tracking.
+            final FaceLandmarker.FaceLandmarkerOptions gpuFaceOptions = buildFaceLandmarkerOptions(true);
+            final FaceLandmarker.FaceLandmarkerOptions cpuFaceOptions = buildFaceLandmarkerOptions(false);
 
             // Camera2 only copies frames. MediaPipe runs on its own serialized
             // worker so stop/reconfigure cannot close a task during inference.
@@ -1372,7 +1368,7 @@ public final class OverlayService extends Service {
             inferenceHandler.post(() -> {
                 FaceLandmarker created = null;
                 try {
-                    created = FaceLandmarker.createFromOptions(this, faceOptions);
+                    created = createFaceLandmarkerWithFallback(gpuFaceOptions, cpuFaceOptions);
                     if (!isCameraGenerationCurrent(token, ownerThread, reader)) {
                         created.close();
                         return;
@@ -1392,7 +1388,10 @@ public final class OverlayService extends Service {
                     lastFaceInferenceTimestamp = 0L;
                     lastFaceDiagnosticsTimestamp = 0L;
                     lastRecenterTimestamp = System.currentTimeMillis();
-                    VtuberLog.i("FaceTrack", "FaceLandmarker initialized on dedicated inference worker");
+                    faceTrackingLost = false;
+                    faceLostAtMs = 0L;
+                    VtuberLog.i("FaceTrack", "FaceLandmarker initialized on dedicated inference worker; delegate="
+                            + (faceLandmarkerGpuActive ? "GPU" : "CPU"));
                 } catch (Throwable error) {
                     if (created != null) {
                         try { created.close(); } catch (Throwable ignored) { }
@@ -1449,7 +1448,7 @@ public final class OverlayService extends Service {
                                     if (previousDetector != null) previousDetector.close();
                                     // A 90-degree input change invalidates MediaPipe's temporal
                                     // tracking state. Recreate the VIDEO task on its owner thread.
-                                    faceLandmarker = FaceLandmarker.createFromOptions(this, faceOptions);
+                                    faceLandmarker = createFaceLandmarkerWithFallback(gpuFaceOptions, cpuFaceOptions);
                                     faceBaselineReady = false;
                                     poseCalibrationFrames = 0;
                                     poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
@@ -1765,6 +1764,42 @@ public final class OverlayService extends Service {
         lastOrientationRestartAtMs = now;
         VtuberLog.i("CameraOrientation", "Scheduling fast camera restart: " + reason);
         requestCameraRestart(reason, false);
+    }
+
+    private FaceLandmarker.FaceLandmarkerOptions buildFaceLandmarkerOptions(boolean useGpu) {
+        BaseOptions baseOptions = BaseOptions.builder()
+                .setModelAssetPath("face_landmarker.task")
+                .setDelegate(useGpu ? Delegate.GPU : Delegate.CPU)
+                .build();
+        return FaceLandmarker.FaceLandmarkerOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setRunningMode(RunningMode.VIDEO)
+                .setNumFaces(1)
+                .setMinFaceDetectionConfidence(AppSettings.faceDetectionConfidence(this))
+                .setMinFacePresenceConfidence(AppSettings.facePresenceConfidence(this))
+                .setMinTrackingConfidence(AppSettings.faceTrackingConfidence(this))
+                .setOutputFaceBlendshapes(true)
+                .setOutputFacialTransformationMatrixes(true)
+                .build();
+    }
+
+    /** Must be called and subsequently used only on the inference worker thread. */
+    private FaceLandmarker createFaceLandmarkerWithFallback(
+            FaceLandmarker.FaceLandmarkerOptions gpuOptions,
+            FaceLandmarker.FaceLandmarkerOptions cpuOptions) {
+        if (!faceLandmarkerGpuUnavailable) {
+            try {
+                FaceLandmarker detector = FaceLandmarker.createFromOptions(this, gpuOptions);
+                faceLandmarkerGpuActive = true;
+                return detector;
+            } catch (Throwable gpuError) {
+                faceLandmarkerGpuUnavailable = true;
+                faceLandmarkerGpuActive = false;
+                VtuberLog.w("FaceTrack", "GPU delegate unavailable; falling back to CPU: " + gpuError);
+            }
+        }
+        faceLandmarkerGpuActive = false;
+        return FaceLandmarker.createFromOptions(this, cpuOptions);
     }
 
     private int getCameraRotationDegrees(CameraCharacteristics characteristics) {
