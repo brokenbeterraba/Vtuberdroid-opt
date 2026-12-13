@@ -31,6 +31,42 @@ public final class FacePoseMathTest {
         assertEquals(0.0, angles.rollDegrees, 0.01);
     }
 
+    @Test public void cameraRotationDoesNotLeakIntoHeadPoseAxes() {
+        for (int cameraRotation : new int[] {90, 180, 270}) {
+            float[] head = rotation(24.0, -17.0, 11.0);
+            float[] sensorFrame = rotateObservedFrame(head, cameraRotation);
+            FacePoseMath.Angles angles = FacePoseMath.fromColumnMajor(sensorFrame, cameraRotation);
+            assertNotNull(angles);
+            assertEquals(24.0, angles.yawDegrees, 0.02);
+            assertEquals(-17.0, angles.pitchDegrees, 0.02);
+            assertEquals(11.0, angles.rollDegrees, 0.02);
+        }
+    }
+
+    @Test public void cameraRotationCompensationKeepsPurePitchOnPitchAxis() {
+        float[] sensorFrame = rotateObservedFrame(rotation(0.0, 35.0, 0.0), 270);
+        FacePoseMath.Angles angles = FacePoseMath.fromColumnMajor(sensorFrame, 270);
+        assertNotNull(angles);
+        assertEquals(0.0, angles.yawDegrees, 0.02);
+        assertEquals(35.0, angles.pitchDegrees, 0.02);
+        assertEquals(0.0, angles.rollDegrees, 0.02);
+    }
+
+    private static float[] rotateObservedFrame(float[] matrix, int degrees) {
+        double angle = Math.toRadians(degrees);
+        double c = Math.cos(angle), s = Math.sin(angle);
+        float[] out = matrix.clone();
+        // Left multiply Rz(degrees) * matrix, preserving column-major storage.
+        for (int column = 0; column < 3; column++) {
+            int base = column * 4;
+            double x = matrix[base];
+            double y = matrix[base + 1];
+            out[base] = (float) (c * x - s * y);
+            out[base + 1] = (float) (s * x + c * y);
+        }
+        return out;
+    }
+
     @Test public void rejectsMissingOrNonFiniteMatrices() {
         assertNull(FacePoseMath.fromColumnMajor(null));
         assertNull(FacePoseMath.fromColumnMajor(new float[8]));
