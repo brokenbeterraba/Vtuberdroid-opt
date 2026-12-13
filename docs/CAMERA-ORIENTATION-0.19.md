@@ -30,10 +30,10 @@ The requested FPS is constrained by the stream's reported minimum frame duration
 
 ## Resource policy
 
-The complete face mesh is retained. Only input image pixels are limited by available physical RAM:
-- up to 2.5 GB total RAM: 480 × 360 maximum;
-- up to 4.5 GB: 640 × 480 maximum;
-- above that: 960 × 720 maximum.
+The complete face mesh is retained. Only input image pixels are limited; the 478-point mesh is retained. The tier considers both total and currently available RAM:
+- up to 2.5 GB total RAM, Android low-memory status, or less than 512 MB available: 480 × 360 maximum;
+- up to 4.5 GB total RAM or less than 1 GB available: 640 × 480 maximum;
+- otherwise: 960 × 720 maximum.
 
 Runtime diagnostics log PSS, native/Java heap, CPU, thread count, total/available RAM, Android low-memory status, memory class, input sizes, cropRect, frame drops, measured camera/inference FPS, YUV conversion time, inference time and active GPU/CPU delegate.
 
