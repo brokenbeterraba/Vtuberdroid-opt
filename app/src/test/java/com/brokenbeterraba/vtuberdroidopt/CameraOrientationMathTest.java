@@ -14,32 +14,39 @@ public final class CameraOrientationMathTest {
         assertEquals(-1, CameraOrientationMath.quantizePhysicalOrientation(-1));
     }
 
-    @Test public void physicalSensorRotationUsesClockwiseListenerConvention() {
+    @Test public void physicalSensorRotationCorrectsLandscapeFramesOnly() {
         int frontSensor = 270;
         assertEquals(270, CameraOrientationMath.inputRotationFromPhysicalSensor(frontSensor, 0, true));
-        assertEquals(0, CameraOrientationMath.inputRotationFromPhysicalSensor(frontSensor, 90, true));
+        assertEquals(180, CameraOrientationMath.inputRotationFromPhysicalSensor(frontSensor, 90, true));
         assertEquals(90, CameraOrientationMath.inputRotationFromPhysicalSensor(frontSensor, 180, true));
-        assertEquals(180, CameraOrientationMath.inputRotationFromPhysicalSensor(frontSensor, 270, true));
+        assertEquals(0, CameraOrientationMath.inputRotationFromPhysicalSensor(frontSensor, 270, true));
 
         int rearSensor = 90;
         assertEquals(90, CameraOrientationMath.inputRotationFromPhysicalSensor(rearSensor, 0, false));
-        assertEquals(0, CameraOrientationMath.inputRotationFromPhysicalSensor(rearSensor, 90, false));
+        assertEquals(180, CameraOrientationMath.inputRotationFromPhysicalSensor(rearSensor, 90, false));
         assertEquals(270, CameraOrientationMath.inputRotationFromPhysicalSensor(rearSensor, 180, false));
-        assertEquals(180, CameraOrientationMath.inputRotationFromPhysicalSensor(rearSensor, 270, false));
+        assertEquals(0, CameraOrientationMath.inputRotationFromPhysicalSensor(rearSensor, 270, false));
     }
 
-    @Test public void displayFallbackUsesCounterClockwiseDisplayConvention() {
+    @Test public void displayFallbackCorrectsLandscapeFramesOnly() {
         int frontSensor = 270;
         assertEquals(270, CameraOrientationMath.inputRotationFromDisplay(frontSensor, 0, true));
-        assertEquals(180, CameraOrientationMath.inputRotationFromDisplay(frontSensor, 90, true));
+        assertEquals(0, CameraOrientationMath.inputRotationFromDisplay(frontSensor, 90, true));
         assertEquals(90, CameraOrientationMath.inputRotationFromDisplay(frontSensor, 180, true));
-        assertEquals(0, CameraOrientationMath.inputRotationFromDisplay(frontSensor, 270, true));
+        assertEquals(180, CameraOrientationMath.inputRotationFromDisplay(frontSensor, 270, true));
 
         int rearSensor = 90;
         assertEquals(90, CameraOrientationMath.inputRotationFromDisplay(rearSensor, 0, false));
-        assertEquals(180, CameraOrientationMath.inputRotationFromDisplay(rearSensor, 90, false));
+        assertEquals(0, CameraOrientationMath.inputRotationFromDisplay(rearSensor, 90, false));
         assertEquals(270, CameraOrientationMath.inputRotationFromDisplay(rearSensor, 180, false));
-        assertEquals(0, CameraOrientationMath.inputRotationFromDisplay(rearSensor, 270, false));
+        assertEquals(180, CameraOrientationMath.inputRotationFromDisplay(rearSensor, 270, false));
+    }
+
+    @Test public void landscapeCorrectionAddsHalfTurnAndPortraitIsUnchanged() {
+        assertEquals(180, CameraOrientationMath.correctLandscapeUpsideDown(0, 90));
+        assertEquals(0, CameraOrientationMath.correctLandscapeUpsideDown(180, 270));
+        assertEquals(90, CameraOrientationMath.correctLandscapeUpsideDown(90, 0));
+        assertEquals(270, CameraOrientationMath.correctLandscapeUpsideDown(270, 180));
     }
 
     @Test public void circularDistanceHandlesTheZeroBoundary() {
