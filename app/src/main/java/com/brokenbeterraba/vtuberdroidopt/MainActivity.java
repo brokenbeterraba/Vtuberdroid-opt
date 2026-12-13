@@ -90,7 +90,8 @@ public final class MainActivity extends Activity {
         VtuberLog.i("MainActivity", "Application started; Android API="
                 + Build.VERSION.SDK_INT + ", device=" + Build.MANUFACTURER + " " + Build.MODEL);
         VtuberLog.captureLogcatAsync("previous-session-startup");
-        if (AppSettings.bool(this, "camera_resolution_setup_done", false)) {
+        if (AppSettings.bool(this, "camera_resolution_setup_done", false)
+                && AppSettings.bool(this, "tracking_profile_setup_done", false)) {
             enterMainApplication();
         } else {
             showCameraResolutionSetup();
@@ -98,17 +99,33 @@ public final class MainActivity extends Activity {
     }
 
     private void showCameraResolutionSetup() {
+        final String[] profiles = {"Economia de bateria", "Desempenho", "Qualidade"};
+        final String[] descriptions = {
+                "Economia de bateria\\nMenor resolução de rastreamento e 15 FPS para economizar recursos.",
+                "Desempenho\\nCaptura reduzida para tentar manter o rastreamento em 60 FPS.",
+                "Qualidade\\nUsa a maior resolução de câmera identificada e busca 60 FPS."
+        };
+        final int[] selected = {1};
+        String current = AppSettings.string(this, AppSettings.TRACKING_PROFILE, "performance");
+        if ("battery".equals(current)) selected[0] = 0;
+        else if ("quality".equals(current)) selected[0] = 2;
+
         new AlertDialog.Builder(this)
-                .setTitle("Configuração inicial da câmera")
-                .setMessage("O VtuberDroid vai procurar automaticamente uma resolução de vídeo compatível com sua câmera frontal. Se não conseguir identificar uma opção adequada, usará 1080p como padrão. Resoluções maiores, como 2K e 4K, poderão ser selecionadas depois em Avançado.")
+                .setTitle("Configuração inicial — escolha um perfil")
+                .setSingleChoiceItems(descriptions, selected[0],
+                        (dialog, which) -> selected[0] = which)
                 .setCancelable(false)
-                .setPositiveButton("Concluir", (dialog, which) -> detectCameraResolution())
+                .setPositiveButton("OK", (dialog, which) -> {
+                    String profile = selected[0] == 0 ? "battery"
+                            : selected[0] == 2 ? "quality" : "performance";
+                    detectCameraResolution(profile);
+                })
                 .show();
     }
 
-    private void detectCameraResolution() {
+    private void detectCameraResolution(String profile) {
         final android.app.ProgressDialog progress = new android.app.ProgressDialog(this);
-        progress.setMessage("Identificando a resolução da câmera…");
+        progress.setMessage("Identificando a resolução máxima da câmera…");
         progress.setCancelable(false);
         progress.show();
         new Thread(() -> {
@@ -117,19 +134,24 @@ public final class MainActivity extends Activity {
                 if (isFinishing()) return;
                 progress.dismiss();
                 android.content.SharedPreferences prefs = AppSettings.prefs(this);
-                if (detected != null) {
-                    String resolution = detected.getWidth() + "x" + detected.getHeight();
-                    prefs.edit().putString(AppSettings.CAMERA_SIZE, resolution)
-                            .putBoolean("camera_resolution_setup_done", true).apply();
-                    VtuberLog.i("CameraSetup", "Automatically selected supported front camera stream " + resolution);
+                String resolution = detected == null ? null
+                        : detected.getWidth() + "x" + detected.getHeight();
+                if (resolution != null) {
+                    prefs.edit().putString("camera_max_detected_size", resolution).apply();
+                    AppSettings.applyTrackingProfile(this, profile, resolution);
+                    VtuberLog.i("CameraSetup", "Maximum supported front-camera YUV stream: " + resolution
+                            + "; profile=" + profile);
+                    prefs.edit().putBoolean("camera_resolution_setup_done", true)
+                            .putBoolean("tracking_profile_setup_done", true).apply();
                     enterMainApplication();
                 } else {
-                    prefs.edit().putString(AppSettings.CAMERA_SIZE, "1920x1080")
-                            .putBoolean("camera_resolution_setup_done", true).apply();
-                    VtuberLog.w("CameraSetup", "Could not identify a suitable camera stream; using 1920x1080 fallback");
+                    AppSettings.applyTrackingProfile(this, profile, null);
+                    prefs.edit().putBoolean("camera_resolution_setup_done", true)
+                            .putBoolean("tracking_profile_setup_done", true).apply();
+                    VtuberLog.w("CameraSetup", "Could not identify maximum front-camera YUV stream; quality fallback is 1920x1080");
                     new AlertDialog.Builder(this)
-                            .setTitle("Resolução da câmera não identificada")
-                            .setMessage("A resolução da câmera não foi identificada. O aplicativo ficará configurado em 1080p. Se sua câmera oferecer uma resolução maior, como 2K ou 4K, você poderá selecioná-la em Avançado > Resolução da câmera.")
+                            .setTitle("Resolução máxima da câmera não identificada")
+                            .setMessage("Não foi possível identificar a resolução máxima da câmera. O perfil escolhido continuará ativo. No perfil Qualidade, o aplicativo usará 1080p como padrão. Se sua câmera oferecer 2K ou 4K, você poderá selecionar a resolução manualmente em Avançado > Resolução da câmera.")
                             .setCancelable(false)
                             .setPositiveButton("Okey", (warning, button) -> enterMainApplication())
                             .show();
