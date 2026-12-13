@@ -1373,7 +1373,7 @@ public final class OverlayService extends Service {
                     final Bitmap frameBitmap = bitmap;
                     bitmap = null;
                     if (!isCameraGenerationCurrent(token, ownerThread, reader)) {
-                        recycleCameraFrame(bitmap);
+                        recycleCameraFrame(frameBitmap);
                         faceFrameInFlight.set(false);
                         return;
                     }
