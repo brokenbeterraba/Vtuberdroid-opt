@@ -6,7 +6,7 @@ import org.junit.Test;
 
 public final class FaceOcclusionMathTest {
     @Test public void borrowsOpennessFromVisibleEyeWhenOtherEyeIsOccluded() {
-        float corrected = FaceOcclusionMath.borrowFromVisibleEye(0.05f, 0.95f, 0.20f, 0.95f);
+        float corrected = FaceOcclusionMath.borrowFromVisibleEye(0.05f, 0.95f, 0.30f, 0.95f);
         assertEquals(0.75f, corrected, 0.0001f);
     }
 
