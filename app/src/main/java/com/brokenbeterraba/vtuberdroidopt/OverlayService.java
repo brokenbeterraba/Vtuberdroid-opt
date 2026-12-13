@@ -16,7 +16,6 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.camera2.CameraAccessException;
-import android.hardware.display.DisplayManager;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
@@ -1760,8 +1759,7 @@ public final class OverlayService extends Service {
                 ? result.facialTransformationMatrixes().get().get(0) : null;
         float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
         if (matrix != null && matrix.length >= 16) {
-            // MediaPipe returns a column-major 4x4 matrix. Image-plane roll
-            // is atan2(R10, R00); using R11 here coupled roll to pitch.
+            // MediaPipe returns a column-major 4x4 matrix.
             float r10 = matrix[1], r11 = matrix[5];
             float r12 = matrix[9], r02 = matrix[8], r22 = matrix[10];
             // MediaPipe's 4x4 pose is column-major. For the Y-X-Z Euler
