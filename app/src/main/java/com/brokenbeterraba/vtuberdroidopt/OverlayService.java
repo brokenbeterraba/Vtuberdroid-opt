@@ -879,7 +879,7 @@ public final class OverlayService extends Service {
             windowParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             // Android 12+ blocks touch-through from opaque application overlays.
             // Stay at the documented maximum obscuring opacity while pass-through is enabled.
-            windowParams.alpha = 0.8f;
+            windowParams.alpha = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? 0.8f : 1.0f;
         } else {
             windowParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             windowParams.alpha = 1.0f;
