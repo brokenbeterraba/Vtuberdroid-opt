@@ -1388,8 +1388,7 @@ public final class OverlayService extends Service {
                 || result.faceBlendshapes().isEmpty()
                 || result.faceBlendshapes().get().isEmpty()) {
             if (lastFaceTimestamp == 0L || now - lastFaceTimestamp > 850L) {
-                updateNativeFaceTracking(false, 0, 0, 0, 0, 0,
-                        0, 0, 0, 0, 0, 0, 0, 0, 0, AppSettings.smoothing(this));
+                freezePoseAndCloseEyes();
                 String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
                 if ("lost".equals(profile)
                         && AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true)
@@ -1738,8 +1737,7 @@ public final class OverlayService extends Service {
         faceThread = null;
         faceHandler = null;
 
-        updateNativeFaceTracking(false, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, 0, 0, AppSettings.smoothing(this));
+        freezePoseAndCloseEyes();
         // Pose/expression state is reset by the next inference worker after
         // this worker has been joined; do not race an in-flight result here.
         return new CameraStop(oldCameraThread, oldFaceThread, oldFaceHandler);
@@ -1819,6 +1817,24 @@ public final class OverlayService extends Service {
     private void stopMedia() {
         stopMicrophone();
         stopCameraCapture();
+    }
+
+    private void freezePoseAndCloseEyes() {
+        synchronized (faceTrackingLock) {
+            // Keep the last head direction so the avatar does not snap back to
+            // its default pose when the camera is disabled or briefly loses the face.
+            lastFaceTrackingEnabled = false;
+            lastLeftEyeOpen = 0.0f;
+            lastRightEyeOpen = 0.0f;
+            lastMouthOpen = 0.0f;
+            lastMouthForm = 0.0f;
+            lastBrowLeft = 0.0f;
+            lastBrowRight = 0.0f;
+            lastEyeSquintLeft = 0.0f;
+            lastEyeSquintRight = 0.0f;
+            lastCheekPuff = 0.0f;
+            publishFaceTrackingLocked();
+        }
     }
 
     private void updateNativeFaceTracking(boolean enabled, float yaw, float pitch, float roll,
