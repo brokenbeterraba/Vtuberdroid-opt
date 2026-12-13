@@ -169,6 +169,7 @@ struct Engine {
     avatar: LoadedAvatar,
     last_frame: Instant,
     smoothed_face: [f32; 14],
+    face_derivative: [f32; 14],
     physics_accumulator: f32,
 }
 
@@ -292,6 +293,7 @@ impl Engine {
             avatar,
             last_frame: Instant::now(),
             smoothed_face: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            face_derivative: [0.0; 14],
             physics_accumulator: 0.0,
         })
     }
@@ -610,9 +612,17 @@ impl Engine {
         let smoothing = f32::from_bits(FACE_SMOOTHING_BITS.load(Ordering::Relaxed))
             .clamp(0.0, 0.95);
         let face_active = FACE_TRACKING_ACTIVE.load(Ordering::Relaxed);
-        // When tracking stops, return gently to neutral and close the eyes instead
-        // of freezing the last face pose or snapping the eyes fully open.
-        let alpha = if face_active { (1.0 - smoothing).clamp(0.02, 1.0) } else { 0.035 };
+        // One Euro filtering (inspired by OpenVT's modular tracking pipeline):
+        // slow motion is smoothed strongly; fast intentional motion raises the
+        // cutoff so head turns remain responsive. Normalize angle channels so
+        // the same filter constants work for degrees and blendshape values.
+        let filter_dt = delta.clamp(0.001, 0.10);
+        let min_cutoff = if face_active {
+            1.2 + (1.0 - smoothing) * 2.0
+        } else {
+            0.35
+        };
+        let beta = if face_active { 0.8 } else { 0.0 };
         for (position, (current, target)) in self.smoothed_face.iter_mut().zip(targets).enumerate() {
             if !target.is_finite() {
                 continue;
@@ -622,7 +632,16 @@ impl Engine {
                 3..=4 | 8..=10 => (-1.0, 1.0),
                 _ => (0.0, 1.0),
             };
-            *current += (target.clamp(minimum, maximum) - *current) * alpha;
+            let bounded_target = target.clamp(minimum, maximum);
+            let channel_scale = if position <= 2 { 60.0 } else { 1.0 };
+            let normalized_delta = (bounded_target - *current) / channel_scale;
+            let derivative = normalized_delta / filter_dt;
+            let derivative_alpha = one_euro_alpha(filter_dt, 1.0);
+            self.face_derivative[position] +=
+                (derivative - self.face_derivative[position]) * derivative_alpha;
+            let cutoff = min_cutoff + beta * self.face_derivative[position].abs();
+            let alpha = one_euro_alpha(filter_dt, cutoff);
+            *current += (bounded_target - *current) * alpha;
         }
 
         let yaw = self.smoothed_face[0] * 0.5;
@@ -811,9 +830,25 @@ mod parameter_mapping_tests {
     use super::{
         MAX_PHYSICS_STEPS_PER_RENDER_FRAME,
         model_fit_scale,
+        one_euro_alpha,
         resolve_parameter_index,
         take_physics_steps,
     };
+
+    #[test]
+    fn one_euro_alpha_increases_with_motion_cutoff() {
+        let slow = one_euro_alpha(1.0 / 30.0, 1.2);
+        let fast = one_euro_alpha(1.0 / 30.0, 5.0);
+        assert!(fast > slow);
+        assert!(slow > 0.0 && fast < 1.0);
+    }
+
+    #[test]
+    fn one_euro_alpha_is_frame_time_aware() {
+        let thirty_fps = one_euro_alpha(1.0 / 30.0, 2.0);
+        let sixty_fps = one_euro_alpha(1.0 / 60.0, 2.0);
+        assert!(thirty_fps > sixty_fps);
+    }
 
     #[test]
     fn standard_parameter_id_has_priority() {
@@ -876,6 +911,13 @@ mod parameter_mapping_tests {
         assert_eq!(take_physics_steps(&mut accumulator, step), 1);
         assert!(accumulator < 0.0001);
     }
+}
+
+fn one_euro_alpha(delta_seconds: f32, cutoff_hz: f32) -> f32 {
+    let dt = delta_seconds.clamp(0.001, 0.10);
+    let cutoff = cutoff_hz.clamp(0.01, 20.0);
+    let tau = 1.0 / (std::f32::consts::TAU * cutoff);
+    dt / (dt + tau)
 }
 
 fn model_fit_scale(model_width: f32, model_height: f32, aspect: f32) -> Option<(f32, f32)> {
