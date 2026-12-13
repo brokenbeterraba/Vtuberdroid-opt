@@ -9,9 +9,11 @@ public final class AppSettings {
     public static final String CAMERA_SIZE = "camera_size";
     public static final String CAMERA_FPS = "camera_fps";
     public static final String RENDER_FPS = "render_fps";
+    public static final String PHYSICS_FPS = "physics_fps";
     public static final String TEXTURE_SIDE = "texture_side";
     public static final String TEXTURE_BUDGET = "texture_budget";
     public static final String SENSITIVITY_HEAD = "sensitivity_head";
+    public static final String SENSITIVITY_PITCH = "sensitivity_pitch";
     public static final String SENSITIVITY_BLINK = "sensitivity_blink";
     public static final String SENSITIVITY_MOUTH = "sensitivity_mouth";
     public static final String SENSITIVITY_GAZE = "sensitivity_gaze";
@@ -56,11 +58,13 @@ public final class AppSettings {
         try { return Integer.parseInt(string(c, key, String.valueOf(fallback))); }
         catch (Exception ignored) { return fallback; }
     }
-    public static int cameraFps(Context c) { return parseStringInt(c, CAMERA_FPS, 15); }
-    public static int renderFps(Context c) { return parseStringInt(c, RENDER_FPS, 24); }
-    public static int textureSide(Context c) { return parseStringInt(c, TEXTURE_SIDE, 512); }
-    public static int textureBudget(Context c) { return Math.min(100, Math.max(8, parseStringInt(c, TEXTURE_BUDGET, 64))); }
+    public static int cameraFps(Context c) { return parseStringInt(c, CAMERA_FPS, 30); }
+    public static int renderFps(Context c) { return parseStringInt(c, RENDER_FPS, 30); }
+    public static int physicsFps(Context c) { return parseStringInt(c, PHYSICS_FPS, 30); }
+    public static int textureSide(Context c) { return parseStringInt(c, TEXTURE_SIDE, 4096); }
+    public static int textureBudget(Context c) { return Math.min(256, Math.max(8, parseStringInt(c, TEXTURE_BUDGET, 256))); }
     public static float headSensitivity(Context c) { return integer(c, SENSITIVITY_HEAD, 150) / 100.0f; }
+    public static float pitchSensitivity(Context c) { return integer(c, SENSITIVITY_PITCH, 175) / 100.0f; }
     public static float blinkSensitivity(Context c) { return integer(c, SENSITIVITY_BLINK, 165) / 100.0f; }
     public static float mouthSensitivity(Context c) { return integer(c, SENSITIVITY_MOUTH, 150) / 100.0f; }
     public static float gazeSensitivity(Context c) { return integer(c, SENSITIVITY_GAZE, 135) / 100.0f; }
