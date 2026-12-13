@@ -40,8 +40,10 @@ final class FaceExpressionMath {
     /**
      * Estimates jaw opening from the vertical gap between the upper/lower lip
      * center landmarks, normalized by mouth width. Coordinates are normalized
-     * to the already-oriented inference image, so width/height must describe
-     * that oriented image (swap them for 90/270-degree input rotation).
+     * normalized to the original, unrotated input frame. MediaPipe maps the
+     * result landmarks back to that coordinate system after applying
+     * ImageProcessingOptions, so width/height must be the original Bitmap size
+     * and must not be swapped for 90/270-degree processing rotation.
      *
      * This is a fallback signal, not a replacement for the model's jawOpen
      * blendshape. It allows mouth animation to continue when the optional
