@@ -30,3 +30,32 @@ The Shizuku/ADB touch reader now tracks Android multitouch slots and follows a s
 ## CI gate
 
 The Android workflow now runs the Rust engine unit tests before compiling the ARM64 Android shared library and APK. It verifies the shared-library SONAME and the APK's `DT_NEEDED` dependency so the bridge cannot accidentally depend on a CI machine's absolute build path.
+
+
+## OpenVT-inspired tracking hardening (0.12.0 candidate)
+
+This branch keeps the Android-native UI, Camera2 + MediaPipe pipeline, JNI boundary,
+Mocari runtime, and transparent SurfaceView overlay. OpenVT is used as an architectural
+reference only; no OpenVT source files or Godot runtime are bundled.
+
+Changes in this candidate:
+- Read physical device orientation with a lightweight OrientationEventListener while
+  camera tracking is active, quantize it to quarter turns, and rotate each input frame
+  using the camera sensor orientation plus physical orientation. Display rotation is
+  retained as fallback when orientation sensing is unavailable.
+- Log orientation transitions and the final input rotation so landscape failures can
+  be diagnosed from logs.
+- Request continuous-video autofocus when the camera exposes that mode.
+- Lower default MediaPipe confidence thresholds to detection 0.40, presence 0.40,
+  tracking 0.35; the existing controls remain available.
+- Keep eyes at least half open on tracking loss.
+- Give microphone lip-sync exclusive control of mouth opening while recording; facial
+  jaw values resume when the microphone is disabled.
+- Replace frame-rate-dependent exponential smoothing with a One Euro low-pass filter
+  whose cutoff rises during faster motion. The filter helper has Rust unit tests.
+
+Validation boundary:
+- CI verifies Rust unit tests, Android/NDK compilation, JNI shared-library dependencies,
+  APK contents, and artifact publication.
+- CI cannot verify physical camera orientation, low-light detection, or face-angle
+  tracking on Moto E7 / moto g(60). Those require device testing and user logs.
