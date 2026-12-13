@@ -239,6 +239,7 @@ public final class OverlayService extends Service {
     private volatile long lastFrameConversionDurationMs;
     private volatile int lastCameraFrameWidth, lastCameraFrameHeight;
     private volatile int lastInferenceFrameWidth, lastInferenceFrameHeight;
+    private volatile double measuredCameraFps, measuredInferenceFps, measuredDropPercent;
     private long lastDiagnosticsWallMs;
     private long lastDiagnosticsCpuMs;
     private long lastDiagnosticsCameraFrames;
@@ -262,6 +263,9 @@ public final class OverlayService extends Service {
             long cameraDelta = cameraNow - lastDiagnosticsCameraFrames;
             long droppedDelta = droppedNow - lastDiagnosticsDroppedFrames;
             double dropPercent = cameraDelta <= 0L ? 0.0 : 100.0 * droppedDelta / cameraDelta;
+            measuredCameraFps = cameraFps;
+            measuredInferenceFps = inferenceFps;
+            measuredDropPercent = dropPercent;
             lastDiagnosticsWallMs = wall;
             lastDiagnosticsCpuMs = cpu;
             lastDiagnosticsCameraFrames = cameraNow;
@@ -303,10 +307,12 @@ public final class OverlayService extends Service {
                 publishCameraStatus("NO_FACE", "Inferência ativa; nenhum rosto reconhecido. Ajuste luz e enquadramento.");
                 cameraRecoveryAttempts = 0;
             } else {
-                publishCameraStatus("OK", "Câmera + MediaPipe + rosto OK; JNI="
-                        + (nativeLoaded ? "pronto" : "indisponível")
-                        + "; overlay=" + overlayAdded
-                        + "; render=" + (renderThread != null && renderThread.isAlive()));
+                publishCameraStatus("OK", String.format(java.util.Locale.US,
+                        "Câmera + MediaPipe + rosto OK; captura=%.1ffps; rastreio=%.1ffps; descartes=%.0f%%; delegate=%s; JNI=%s; overlay=%s; render=%s",
+                        measuredCameraFps, measuredInferenceFps, measuredDropPercent,
+                        faceLandmarkerGpuActive ? "GPU" : "CPU",
+                        nativeLoaded ? "pronto" : "indisponível", overlayAdded,
+                        renderThread != null && renderThread.isAlive()));
                 cameraRecoveryAttempts = 0;
             }
             cameraHealthHandler.postDelayed(this, 2000L);
