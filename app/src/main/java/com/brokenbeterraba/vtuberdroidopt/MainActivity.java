@@ -792,7 +792,8 @@ public final class MainActivity extends Activity {
             refreshModels();
             if (requestCode == REQ_STARTUP && cameraSwitch != null
                     && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                cameraSwitch.setChecked(AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true));
+                cameraSwitch.setChecked(checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                        && AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true));
             }
         }
         if (requestCode == REQ_CAMERA && granted) cameraSwitch.setChecked(true);
