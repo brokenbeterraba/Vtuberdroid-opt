@@ -47,6 +47,10 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
+      - name: Run Live2D engine unit tests
+        working-directory: engine
+        run: cargo test --locked --lib
+
       - name: Compile native Live2D engine with an Android SONAME
         working-directory: engine
         env:
