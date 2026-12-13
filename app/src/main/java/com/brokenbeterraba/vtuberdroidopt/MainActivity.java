@@ -54,10 +54,14 @@ public final class MainActivity extends Activity {
     private boolean overlayStarted;
     private android.content.BroadcastReceiver cameraStatusReceiver;
     private android.content.BroadcastReceiver shutdownReceiver;
+    private int appliedThemeStyle;
 
     @Override
     protected void onCreate(Bundle state) {
+        ThemeHelper.apply(this);
+        appliedThemeStyle = ThemeHelper.resolveStyle(this);
         super.onCreate(state);
+        AppSettings.migrateStable020CameraDefault(this);
         VtuberLog.initialize(this);
         VtuberLog.i("MainActivity", "Application started; Android API="
                 + Build.VERSION.SDK_INT + ", device=" + Build.MANUFACTURER + " " + Build.MODEL);
