@@ -160,7 +160,9 @@ public final class AppSettings {
             "Idioma de la aplicación","Automático (idioma del sistema)","Português","Guardar configuración",
             "Sensibilidad del seguimiento facial","Movimiento de cabeza (izquierda/derecha)","Inclinación de cabeza (arriba/abajo)",
             "Parpadeo","Apertura de boca","Dirección de la mirada","Expresiones (cejas, sonrisa y ojos)","Suavizado del movimiento",
-            "Recentrado automático","Detección de rostro","Presencia del rostro","Seguimiento del rostro","Resolución original","FPS original"
+            "Recentrado automático","Detección de rostro","Presencia del rostro","Seguimiento del rostro","Resolución original","FPS original",
+            "Perfil de seguimiento","Ahorro de batería","Rendimiento","Calidad",
+            "Apertura máxima de los ojos (0 = sin límite)"
         };
         for (int i=0; i<pt.length; i++) if (pt[i].equals(source)) return "en".equals(lang) ? en[i] : es[i];
         return source;
