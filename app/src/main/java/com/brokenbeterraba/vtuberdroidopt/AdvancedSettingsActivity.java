@@ -51,6 +51,10 @@ public final class AdvancedSettingsActivity extends Activity {
                 AppSettings.PHYSICS_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
         addSpinner(root, "Resolução máxima das texturas (4096 preserva texturas Live2D originais)", new String[]{"512 px", "1024 px", "2048 px", "4096 px (original)"},
                 AppSettings.TEXTURE_SIDE, new String[]{"512","1024","2048","4096"}, "2048");
+        // Normalize legacy values such as 128/192/256 MB into the new 100 MB cap
+        // before selecting the spinner row, so the UI matches the effective runtime value.
+        prefs.edit().putString(AppSettings.TEXTURE_BUDGET,
+                String.valueOf(AppSettings.textureBudget(this))).apply();
         addSpinner(root, "Orçamento de memória de texturas", new String[]{"32 MB", "64 MB (padrão)", "80 MB", "100 MB"},
                 AppSettings.TEXTURE_BUDGET, new String[]{"32","64","80","100"}, "64");
 
