@@ -46,6 +46,13 @@ final class CameraFrameGeometry {
         return best == null ? new int[] { requestedWidth, requestedHeight } : best;
     }
 
+    /** True when the advertised minimum frame duration can sustain the target FPS. */
+    static boolean supportsFrameRate(long minimumFrameDurationNs, int requestedFps) {
+        if (requestedFps <= 0 || minimumFrameDurationNs <= 0L) return true;
+        long targetDurationNs = 1_000_000_000L / requestedFps;
+        return minimumFrameDurationNs <= targetDurationNs;
+    }
+
     /**
      * Fits an entire source frame inside the requested bounds. It never crops,
      * stretches, or upscales. Even output dimensions are used for YUV 4:2:0.
