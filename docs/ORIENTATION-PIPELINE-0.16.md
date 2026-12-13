@@ -17,3 +17,19 @@ Logs under the CameraOrientation tag include physical orientation, display rotat
 On a physical Android device, verify all four cardinal orientations (0°, 90°, 180°, 270°), including reverse portrait and reverse landscape where supported. In each orientation, verify that looking up/down changes only vertical head pose, looking left/right changes only horizontal head pose, and head roll remains independent. Confirm camera recovery time and inspect CameraOrientation/FaceTrack logs after each transition.
 
 This documentation does not claim hardware validation; it describes the implemented behavior and the remaining test matrix.
+
+## Camera frame ownership and teardown
+
+The ImageReader callback owns each acquired Image only on the Camera2 handler thread. It copies the YUV planes into an independent Bitmap, closes the acquired Image, and then posts the Bitmap to the serialized MediaPipe worker. Teardown invalidates the camera generation and detaches the ImageReader listener, then joins the Camera2 worker. Only after that worker exits is ImageReader.close() called. This ordering prevents close() from invalidating Plane ByteBuffers while yuv420ToBitmap() is reading them.
+
+All camera teardown callers are serialized by a dedicated stop lock. This prevents a second stop path from seeing detached worker references and closing FaceLandmarker while detectForVideo() is still executing on the first stop path.
+
+The OrientationEventListener remains enabled during a requested camera restart so a second physical turn is not missed in the teardown gap. It is disabled when tracking is explicitly turned off or the service is destroyed. DisplayManager is also observed, with Configuration callbacks retained as a fallback.
+
+## Regression tests
+
+The app unit tests cover:
+- 0/90/180/270 degree physical orientation quantization and front/rear camera input rotation.
+- Display-rotation fallback, which intentionally uses the counter-clockwise convention.
+- Independent yaw, pitch and roll extraction using synthetic Y-X-Z rotation matrices.
+- Invalid MediaPipe pose matrices.
