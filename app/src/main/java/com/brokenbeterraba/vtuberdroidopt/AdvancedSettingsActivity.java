@@ -92,13 +92,13 @@ public final class AdvancedSettingsActivity extends Activity {
 
         CheckBox headRoll = new CheckBox(this);
         headRoll.setText("Inclinar a cabeça junto com a personagem (rotação lateral)");
-        headRoll.setTextColor(Color.DKGRAY);
+        headRoll.setTextColor(ThemeHelper.secondaryText(this));
         headRoll.setChecked(AppSettings.bool(this, AppSettings.HEAD_ROLL_ENABLED, true));
         root.addView(headRoll);
 
         CheckBox recenter = new CheckBox(this);
         recenter.setText("Recentrar quando o rosto sair do enquadramento");
-        recenter.setTextColor(Color.DKGRAY);
+        recenter.setTextColor(ThemeHelper.secondaryText(this));
         recenter.setChecked(AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true));
         root.addView(recenter);
 
@@ -124,7 +124,7 @@ public final class AdvancedSettingsActivity extends Activity {
         TextView note = new TextView(this);
         note.setText(text);
         note.setTextSize(12);
-        note.setTextColor(Color.DKGRAY);
+        note.setTextColor(ThemeHelper.secondaryText(this));
         note.setPadding(0, dp(8), 0, dp(8));
         root.addView(note);
     }
@@ -161,7 +161,7 @@ public final class AdvancedSettingsActivity extends Activity {
     private void addSeek(LinearLayout root, String label, String key, int min, int max, int fallback, String suffix) {
         TextView value = new TextView(this);
         value.setText(label + ": " + prefs.getInt(key, fallback) + suffix);
-        value.setTextColor(Color.DKGRAY);
+        value.setTextColor(ThemeHelper.secondaryText(this));
         value.setPadding(0, dp(10), 0, 0);
         root.addView(value);
         SeekBar bar = new SeekBar(this);
