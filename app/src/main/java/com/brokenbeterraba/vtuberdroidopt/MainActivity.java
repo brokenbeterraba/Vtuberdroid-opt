@@ -48,6 +48,7 @@ public final class MainActivity extends Activity {
     private Switch touchSwitch;
     private Switch touchGazeSwitch;
     private String selectedModelPath;
+    private boolean overlayStarted;
     private android.content.BroadcastReceiver cameraStatusReceiver;
     private android.content.BroadcastReceiver shutdownReceiver;
 
@@ -114,6 +115,7 @@ public final class MainActivity extends Activity {
 
         Button stop = button("Parar overlay e captura");
         stop.setOnClickListener(v -> {
+            overlayStarted = false;
             if (cameraSwitch != null) cameraSwitch.setChecked(false);
             if (micSwitch != null) micSwitch.setChecked(false);
             sendService(OverlayService.ACTION_STOP);
@@ -199,13 +201,16 @@ public final class MainActivity extends Activity {
         root.addView(touchNote);
 
         TextView scaleLabel = new TextView(this);
-        scaleLabel.setText("Escala do personagem: 100%");
+        android.content.SharedPreferences overlayPrefs =
+                getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE);
+        int initialScalePercent = Math.round(overlayPrefs.getFloat("scale", 1.0f) * 100.0f);
+        scaleLabel.setText("Escala do personagem: " + initialScalePercent + "%");
         scaleLabel.setTextColor(Color.DKGRAY);
         root.addView(scaleLabel);
 
         SeekBar scale = new SeekBar(this);
         scale.setMax(150);
-        scale.setProgress(50);
+        scale.setProgress(Math.max(0, Math.min(150, initialScalePercent - 50)));
         scale.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 int percent = 50 + progress;
@@ -298,6 +303,12 @@ public final class MainActivity extends Activity {
     private void selectModel(File modelFile, String label) {
         selectedModelPath = modelFile.getAbsolutePath();
         status.setText("Selecionado: " + label + "\\nToque em Iniciar personagem flutuante.");
+        if (overlayStarted) {
+            Intent change = new Intent(this, OverlayService.class);
+            change.setAction(OverlayService.ACTION_MODEL);
+            change.putExtra(OverlayService.EXTRA_MODEL, selectedModelPath);
+            startServiceCompat(change);
+        }
     }
 
     private void showModelMenu(View anchor, File modelFile, String label) {
@@ -307,10 +318,12 @@ public final class MainActivity extends Activity {
             return true;
         });
         menu.getMenu().add("Selecionar expressão facial…").setOnMenuItemClickListener(item -> {
+            selectModel(modelFile, label);
             showExpressionPicker(modelFile);
             return true;
         });
         menu.getMenu().add("Selecionar animação (motion)…").setOnMenuItemClickListener(item -> {
+            selectModel(modelFile, label);
             showMotionPicker(modelFile);
             return true;
         });
@@ -433,8 +446,11 @@ public final class MainActivity extends Activity {
 
     private void sendModelAnimationCommand(String action, File modelFile, String assetPath) {
         if (!modelFile.getAbsolutePath().equals(selectedModelPath)) {
-            Toast.makeText(this, "Selecione este modelo primeiro e inicie sua sobreposição antes de executar animações.", Toast.LENGTH_LONG).show();
-            return;
+            selectModel(modelFile, modelDisplayName(modelFile));
+        }
+        if (!overlayStarted) {
+            startOverlay();
+            if (!overlayStarted) return;
         }
         Intent command = new Intent(this, OverlayService.class);
         command.setAction(action);
@@ -595,10 +611,16 @@ public final class MainActivity extends Activity {
             ensureStorageAccess();
             return;
         }
+        if (cameraSwitch != null && cameraSwitch.isChecked()
+                && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+            return;
+        }
         Intent i = new Intent(this, OverlayService.class);
         i.setAction(OverlayService.ACTION_START);
         i.putExtra(OverlayService.EXTRA_MODEL, selectedModelPath);
         startServiceCompat(i);
+        overlayStarted = true;
         if (cameraSwitch != null && cameraSwitch.isChecked()
                 && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             sendBoolean(OverlayService.ACTION_CAMERA, true);
