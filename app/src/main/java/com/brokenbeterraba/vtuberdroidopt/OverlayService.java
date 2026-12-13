@@ -957,7 +957,9 @@ public final class OverlayService extends Service {
                     sum += value * value;
                 }
                 float rms = (float) Math.sqrt(sum / count);
-                float target = Math.max(0.0f, Math.min(1.0f, (rms - 0.008f) * 16.0f));
+                float noiseGate = AppSettings.integer(this, AppSettings.MIC_NOISE_GATE, 8) / 1000.0f;
+                float micGain = 16.0f * AppSettings.integer(this, AppSettings.MIC_LIPSYNC_SENSITIVITY, 100) / 100.0f;
+                float target = Math.max(0.0f, Math.min(1.0f, (rms - noiseGate) * micGain));
                 smoothed += (target - smoothed) * 0.35f;
                 if (nativeLoaded) nativeSetLipSync(smoothed);
             }
