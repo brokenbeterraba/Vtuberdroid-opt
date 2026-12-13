@@ -48,6 +48,7 @@ import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.OrientationEventListener;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -186,6 +187,8 @@ public final class OverlayService extends Service {
     private boolean portraitPositionSaved, landscapePositionSaved;
     private boolean lastLandscape;
     private ComponentCallbacks orientationCallbacks;
+    private OrientationEventListener faceOrientationListener;
+    private volatile int deviceOrientationDegrees = -1;
 
     private AudioRecord audioRecord;
     private Thread audioThread;
@@ -448,6 +451,18 @@ public final class OverlayService extends Service {
             VtuberLog.e("OverlayService", "Could not load vtuberdroid_bridge", error);
         }
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        faceOrientationListener = new OrientationEventListener(this) {
+            @Override public void onOrientationChanged(int orientation) {
+                if (orientation == ORIENTATION_UNKNOWN) return;
+                int quantized = (((orientation + 45) / 90) * 90) % 360;
+                if (quantized != deviceOrientationDegrees) {
+                    int previous = deviceOrientationDegrees;
+                    deviceOrientationDegrees = quantized;
+                    VtuberLog.i("CameraOrientation", "Physical orientation changed "
+                            + previous + " -> " + quantized + " degrees");
+                }
+            }
+        };
         lastLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         orientationCallbacks = new ComponentCallbacks() {
             @Override public void onConfigurationChanged(Configuration configuration) {
@@ -669,6 +684,7 @@ public final class OverlayService extends Service {
             AppSettings.prefs(this).edit().putBoolean(AppSettings.MIC_ENABLED, enabled).apply();
             if (enabled) startMicrophone();
             else stopMicrophone();
+            synchronized (faceTrackingLock) { publishFaceTrackingLocked(); }
         } else if (ACTION_CONFIG.equals(action)) {
             boolean wasCameraRunning = cameraThread != null || faceThread != null
                     || cameraDevice != null || cameraSession != null;
@@ -1020,9 +1036,9 @@ public final class OverlayService extends Service {
         return AppSettings.string(this, AppSettings.CAMERA_FACING, "front") + "|"
                 + AppSettings.string(this, AppSettings.CAMERA_SIZE, "640x480") + "|"
                 + AppSettings.cameraFps(this) + "|"
-                + AppSettings.integer(this, AppSettings.FACE_DETECTION_CONFIDENCE, 50) + "|"
-                + AppSettings.integer(this, AppSettings.FACE_PRESENCE_CONFIDENCE, 50) + "|"
-                + AppSettings.integer(this, AppSettings.FACE_TRACKING_CONFIDENCE, 50);
+                + AppSettings.integer(this, AppSettings.FACE_DETECTION_CONFIDENCE, 40) + "|"
+                + AppSettings.integer(this, AppSettings.FACE_PRESENCE_CONFIDENCE, 40) + "|"
+                + AppSettings.integer(this, AppSettings.FACE_TRACKING_CONFIDENCE, 35);
     }
 
     private synchronized void startCameraCapture() {
@@ -1044,7 +1060,11 @@ public final class OverlayService extends Service {
             return;
         }
 
+        if (faceOrientationListener != null && faceOrientationListener.canDetectOrientation()) {
+            faceOrientationListener.enable();
+        }
         final long token = ++cameraGeneration;
+        lastCameraRotation = -1;
         lastCameraFrameTimestamp = 0L;
         lastFaceResultTimestamp = 0L;
         lastInferenceCompletedTimestamp = 0L;
@@ -1299,6 +1319,19 @@ public final class OverlayService extends Service {
                                             request.addTarget(reader.getSurface());
                                             request.set(CaptureRequest.CONTROL_MODE,
                                                     CaptureRequest.CONTROL_MODE_AUTO);
+                                            int[] afModes = characteristics.get(
+                                                    CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+                                            if (afModes != null) {
+                                                for (int mode : afModes) {
+                                                    if (mode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) {
+                                                        request.set(CaptureRequest.CONTROL_AF_MODE,
+                                                                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            request.set(CaptureRequest.CONTROL_AWB_MODE,
+                                                    CaptureRequest.CONTROL_AWB_MODE_AUTO);
                                             request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                                                     selectedFpsRange);
                                             session.setRepeatingRequest(request.build(), null, ownerHandler);
@@ -1397,21 +1430,31 @@ public final class OverlayService extends Service {
     }
 
     private int getCameraRotationDegrees(CameraCharacteristics characteristics) {
-        int rotation = 0;
-        try {
-            int display = windowManager.getDefaultDisplay().getRotation();
-            switch (display) {
-                case Surface.ROTATION_90: rotation = 90; break;
-                case Surface.ROTATION_180: rotation = 180; break;
-                case Surface.ROTATION_270: rotation = 270; break;
-                default: rotation = 0;
-            }
-        } catch (Throwable ignored) { }
-        Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
-        if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
-            return (cameraSensorOrientation + rotation) % 360;
+        int rotation = deviceOrientationDegrees;
+        if (rotation < 0) {
+            try {
+                int display = windowManager.getDefaultDisplay().getRotation();
+                switch (display) {
+                    case Surface.ROTATION_90: rotation = 90; break;
+                    case Surface.ROTATION_180: rotation = 180; break;
+                    case Surface.ROTATION_270: rotation = 270; break;
+                    default: rotation = 0;
+                }
+            } catch (Throwable ignored) { rotation = 0; }
         }
-        return (cameraSensorOrientation - rotation + 360) % 360;
+        Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
+        int result = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT
+                ? (cameraSensorOrientation + rotation) % 360
+                : (cameraSensorOrientation - rotation + 360) % 360;
+        if (result != lastCameraRotation) {
+            VtuberLog.i("CameraOrientation", "Input rotation=" + result
+                    + " sensor=" + cameraSensorOrientation
+                    + " device=" + rotation
+                    + " facing=" + (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT
+                            ? "front" : "back"));
+            lastCameraRotation = result;
+        }
+        return result;
     }
 
     private void handleFaceResults(FaceLandmarkerResult result, long token) {
@@ -1749,6 +1792,7 @@ public final class OverlayService extends Service {
             }
         }
 
+        if (faceOrientationListener != null) faceOrientationListener.disable();
         ImageReader reader = imageReader;
         imageReader = null;
         if (reader != null) {
@@ -1857,8 +1901,10 @@ public final class OverlayService extends Service {
             // Keep the last head direction so the avatar does not snap back to
             // its default pose when the camera is disabled or briefly loses the face.
             lastFaceTrackingEnabled = false;
-            lastLeftEyeOpen = 0.0f;
-            lastRightEyeOpen = 0.0f;
+            // Keep a neutral half-open gaze on tracking loss instead of forcing
+            // both eyelids shut. Preserve a more-open last pose when available.
+            lastLeftEyeOpen = Math.max(0.5f, lastLeftEyeOpen);
+            lastRightEyeOpen = Math.max(0.5f, lastRightEyeOpen);
             lastMouthOpen = 0.0f;
             lastMouthForm = 0.0f;
             lastBrowLeft = 0.0f;
@@ -1903,8 +1949,11 @@ public final class OverlayService extends Service {
         boolean enabled = lastFaceTrackingEnabled;
         float gazeX = touchGazeEnabled ? touchGazeX : lastFaceGazeX;
         float gazeY = touchGazeEnabled ? touchGazeY : lastFaceGazeY;
+        // When microphone lip-sync is active, facial jaw estimates must not
+        // compete with the audio channel. Audio remains the sole mouth driver.
+        float faceMouthOpen = micRunning ? 0.0f : lastMouthOpen;
         nativeSetFaceTracking(enabled, lastYaw, lastPitch, lastRoll,
-                lastLeftEyeOpen, lastRightEyeOpen, gazeX, gazeY, lastMouthOpen,
+                lastLeftEyeOpen, lastRightEyeOpen, gazeX, gazeY, faceMouthOpen,
                 lastMouthForm, lastBrowLeft, lastBrowRight,
                 lastEyeSquintLeft, lastEyeSquintRight, lastCheekPuff, lastFaceSmoothing);
     }
@@ -1960,6 +2009,10 @@ public final class OverlayService extends Service {
             orientationCallbacks = null;
         }
         diagnosticsHandler.removeCallbacks(runtimeDiagnostics);
+        if (faceOrientationListener != null) {
+            faceOrientationListener.disable();
+            faceOrientationListener = null;
+        }
         if (touchGazeReceiver != null) {
             try { unregisterReceiver(touchGazeReceiver); } catch (RuntimeException ignored) { }
             touchGazeReceiver = null;
