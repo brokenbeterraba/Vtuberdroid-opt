@@ -27,6 +27,8 @@ public final class AppSettings {
     public static final String BLINK_LINK_ANGLE = "blink_link_angle";
     public static final String CAMERA_ENABLED = "camera_enabled";
     public static final String MIC_ENABLED = "mic_enabled";
+    public static final String MIC_LIPSYNC_SENSITIVITY = "mic_lipsync_sensitivity";
+    public static final String MIC_NOISE_GATE = "mic_noise_gate";
     public static final String FACE_DETECTION_CONFIDENCE = "face_detection_confidence";
     public static final String FACE_PRESENCE_CONFIDENCE = "face_presence_confidence";
     public static final String FACE_TRACKING_CONFIDENCE = "face_tracking_confidence";
