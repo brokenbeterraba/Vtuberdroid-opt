@@ -867,6 +867,13 @@ public final class OverlayService extends Service {
             if (isAssetInsideActiveModel(path)) nativeSetVariant(path, true);
             else VtuberLog.w("ModelVariant", "Saved variant skipped because it is outside the selected model: " + path);
         }
+        String expressionKey = key + ":face_expression";
+        String savedFaceExpression = getSharedPreferences("vtuberdroid_models", MODE_PRIVATE)
+                .getString(expressionKey, null);
+        if (savedFaceExpression != null && isAssetInsideActiveModel(savedFaceExpression)) {
+            nativePlayExpression(savedFaceExpression);
+            VtuberLog.i("ModelAnimation", "Restored saved facial expression: " + savedFaceExpression);
+        }
     }
 
     private void startRenderEngineIfReady() {
