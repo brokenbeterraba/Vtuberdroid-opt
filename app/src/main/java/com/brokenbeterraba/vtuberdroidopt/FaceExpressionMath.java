@@ -36,6 +36,48 @@ final class FaceExpressionMath {
         };
     }
 
+
+    /**
+     * Estimates jaw opening from the vertical gap between the upper/lower lip
+     * center landmarks, normalized by mouth width. Coordinates are normalized
+     * to the already-oriented inference image, so width/height must describe
+     * that oriented image (swap them for 90/270-degree input rotation).
+     *
+     * This is a fallback signal, not a replacement for the model's jawOpen
+     * blendshape. It allows mouth animation to continue when the optional
+     * blendshape output is missing or temporarily unreliable.
+     */
+    static float mouthOpenFromLandmarks(
+            float upperX, float upperY,
+            float lowerX, float lowerY,
+            float leftCornerX, float leftCornerY,
+            float rightCornerX, float rightCornerY,
+            int imageWidth, int imageHeight) {
+        if (imageWidth <= 0 || imageHeight <= 0
+                || !finite(upperX) || !finite(upperY)
+                || !finite(lowerX) || !finite(lowerY)
+                || !finite(leftCornerX) || !finite(leftCornerY)
+                || !finite(rightCornerX) || !finite(rightCornerY)) {
+            return 0.0f;
+        }
+
+        float gapX = (lowerX - upperX) * imageWidth;
+        float gapY = (lowerY - upperY) * imageHeight;
+        float widthX = (rightCornerX - leftCornerX) * imageWidth;
+        float widthY = (rightCornerY - leftCornerY) * imageHeight;
+        float lipGap = (float) Math.hypot(gapX, gapY);
+        float mouthWidth = (float) Math.hypot(widthX, widthY);
+        if (!finite(lipGap) || !finite(mouthWidth)
+                || mouthWidth < Math.max(8.0f, imageWidth * 0.015f)) {
+            return 0.0f;
+        }
+
+        float openingRatio = lipGap / mouthWidth;
+        // Suppress the tiny residual gap of closed lips; reach full scale at
+        // a clearly open jaw while preserving useful movement for speech.
+        return clamp((openingRatio - 0.035f) / 0.22f, 0.0f, 1.0f);
+    }
+
     private static float score(Map<String, Float> blend, String name) {
         Float value = blend.get(name);
         return value == null || !finite(value) ? 0.0f : clamp(value, 0.0f, 1.0f);
