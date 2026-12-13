@@ -296,6 +296,8 @@ public final class OverlayService extends Service {
     private boolean expressionBaselineReady;
     private int cameraSensorOrientation;
     private int lastCameraRotation;
+    // FaceLandmarker VIDEO tracking must be reset when the input orientation changes.
+    private int lastInferenceRotation = -1;
 
     private static final int EXPRESSION_NEUTRAL_FRAMES = 18;
     private static final int POSE_NEUTRAL_FRAMES = 18;
@@ -1092,6 +1094,7 @@ public final class OverlayService extends Service {
         }
         final long token = ++cameraGeneration;
         lastCameraRotation = -1;
+        lastInferenceRotation = -1;
         lastCameraFrameTimestamp = 0L;
         lastFaceResultTimestamp = 0L;
         lastInferenceCompletedTimestamp = 0L;
@@ -1257,16 +1260,18 @@ public final class OverlayService extends Service {
                         image = null;
                         return;
                     }
-                    bitmap = yuv420ToBitmap(image, 640, 480);
+                    // Keep the camera stream at the user's selected resolution/FPS,
+                    // but feed MediaPipe a bounded 4:3 frame to reduce per-frame CPU cost.
+                    bitmap = yuv420ToBitmap(image, 480, 360);
                     image.close();
                     image = null;
                     if (bitmap == null) {
                         faceFrameInFlight.set(false);
                         return;
                     }
-                    int rotation = getCameraRotationDegrees(characteristics);
-                    if (rotation != 0) {
-                        Bitmap rotated = rotateBitmap(bitmap, rotation);
+                    final int frameRotation = getCameraRotationDegrees(characteristics);
+                    if (frameRotation != 0) {
+                        Bitmap rotated = rotateBitmap(bitmap, frameRotation);
                         if (rotated != bitmap) {
                             bitmap.recycle();
                             bitmap = rotated;
@@ -1284,6 +1289,26 @@ public final class OverlayService extends Service {
                         MPImage mpImage = null;
                         try {
                             if (!isCameraGenerationCurrent(token, ownerThread, reader)) return;
+                            if (lastInferenceRotation != frameRotation) {
+                                if (lastInferenceRotation >= 0) {
+                                    FaceLandmarker previousDetector = faceLandmarker;
+                                    faceLandmarker = null;
+                                    if (previousDetector != null) previousDetector.close();
+                                    // A 90-degree input change invalidates MediaPipe's temporal
+                                    // tracking state. Recreate the VIDEO task on its owner thread.
+                                    faceLandmarker = FaceLandmarker.createFromOptions(this, faceOptions);
+                                    faceBaselineReady = false;
+                                    poseCalibrationFrames = 0;
+                                    poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
+                                    neutralBlendshapeBaseline.clear();
+                                    neutralCalibrationFrames = 0;
+                                    expressionBaselineReady = false;
+                                    lastFaceTimestamp = 0L;
+                                    lastFaceResultTimestamp = 0L;
+                                    VtuberLog.i("CameraOrientation", "FaceLandmarker temporal state reset for input rotation=" + frameRotation);
+                                }
+                                lastInferenceRotation = frameRotation;
+                            }
                             FaceLandmarker detector = faceLandmarker;
                             if (detector == null) return;
                             mpImage = new BitmapImageBuilder(frameBitmap).build();
@@ -1441,10 +1466,12 @@ public final class OverlayService extends Service {
         int bestScore = Integer.MAX_VALUE;
         for (Range<Integer> range : ranges) {
             int score;
-            if (range.getLower() == effectiveTarget && range.getUpper() == effectiveTarget) {
-                score = 0;
+            if (range.getUpper() == effectiveTarget && range.getLower() <= effectiveTarget) {
+                // Prefer a variable AE range (for example 15-30) over fixed 30 FPS.
+                // It lets the camera lengthen exposure and slow down in dim rooms.
+                score = Math.abs(range.getLower() - Math.min(15, effectiveTarget)) * 2;
             } else if (range.getLower() <= effectiveTarget && range.getUpper() >= effectiveTarget) {
-                score = 10 + (range.getUpper() - effectiveTarget)
+                score = 100 + (range.getUpper() - effectiveTarget)
                         + (effectiveTarget - range.getLower()) / 4;
             } else if (range.getUpper() <= effectiveTarget) {
                 score = 100 + effectiveTarget - range.getUpper();
@@ -1503,7 +1530,7 @@ public final class OverlayService extends Service {
                 || result.faceBlendshapes().isEmpty()
                 || result.faceBlendshapes().get().isEmpty()) {
             if (lastFaceTimestamp == 0L || now - lastFaceTimestamp > 850L) {
-                freezePoseAndCloseEyes();
+                neutralizeFaceAfterTrackingLoss();
                 String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
                 if ("lost".equals(profile)
                         && AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true)
@@ -1933,6 +1960,27 @@ public final class OverlayService extends Service {
     private void stopMedia() {
         stopMicrophone();
         stopCameraCapture();
+    }
+
+    private void neutralizeFaceAfterTrackingLoss() {
+        synchronized (faceTrackingLock) {
+            // Keep the last head pose, but release stale eyelid/expression values quickly.
+            // Tracking stays active so the engine's filter moves to this safe neutral pose.
+            lastFaceTrackingEnabled = true;
+            lastLeftEyeOpen = 0.78f;
+            lastRightEyeOpen = 0.78f;
+            lastFaceGazeX = 0.0f;
+            lastFaceGazeY = 0.0f;
+            lastMouthOpen = 0.0f;
+            lastMouthForm = 0.0f;
+            lastBrowLeft = 0.0f;
+            lastBrowRight = 0.0f;
+            lastEyeSquintLeft = 0.0f;
+            lastEyeSquintRight = 0.0f;
+            lastCheekPuff = 0.0f;
+            lastFaceSmoothing = 0.0f;
+            publishFaceTrackingLocked();
+        }
     }
 
     private void freezePoseAndCloseEyes() {
