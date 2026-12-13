@@ -41,6 +41,11 @@ public final class AdvancedSettingsActivity extends Activity {
         title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
         addNote(root, "A opção original prioriza o formato normal de vídeo da câmera, evitando fluxos quadrados de alta resolução. O FaceTrack exige Android 9 (API 28); em Android 5–8 a instalação é experimental e o rastreamento pode não iniciar.");
+        addSpinner(root, "Perfil de rastreamento", new String[]{
+                        "Economia de bateria", "Desempenho", "Qualidade"},
+                AppSettings.TRACKING_PROFILE,
+                new String[]{"battery","performance","quality"}, "performance");
+        addNote(root, "Economia usa 320×240 e 15 FPS; Desempenho usa 640×480 e busca 60 FPS; Qualidade usa a maior resolução de câmera detectada e busca 60 FPS. O FPS real depende do suporte da câmera e do aparelho.");
         addSpinner(root, "Idioma do aplicativo", new String[]{"Automático (idioma do sistema)", "Português", "English", "Español"},
                 AppSettings.APP_LANGUAGE, new String[]{"system","pt","en","es"}, "system");
 
@@ -81,6 +86,7 @@ public final class AdvancedSettingsActivity extends Activity {
         addSeek(root, "Movimento da cabeça (esquerda/direita)", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
         addSeek(root, "Inclinação da cabeça (cima/baixo)", AppSettings.SENSITIVITY_PITCH, 50, 300, 175, "%");
         addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 100, "%");
+        addSeek(root, "Abertura máxima dos olhos (0 = sem limite)", AppSettings.MAX_EYE_OPEN, 0, 100, 0, "%");
         addSeek(root, "Abertura da boca", AppSettings.SENSITIVITY_MOUTH, 50, 250, 150, "%");
         addSeek(root, "Direção do olhar", AppSettings.SENSITIVITY_GAZE, 50, 250, 135, "%");
         addSeek(root, "Expressões (sobrancelhas, sorriso e olhos)", AppSettings.SENSITIVITY_EXPRESSION, 50, 250, 160, "%");
@@ -221,7 +227,12 @@ public final class AdvancedSettingsActivity extends Activity {
             boolean first = true;
             @Override public void onItemSelected(android.widget.AdapterView<?> p, android.view.View v, int pos, long id) {
                 if (!first) {
-                    prefs.edit().putString(key, values[pos]).apply();
+                    if (AppSettings.TRACKING_PROFILE.equals(key)) {
+                        String detected = prefs.getString("camera_max_detected_size", "1920x1080");
+                        AppSettings.applyTrackingProfile(AdvancedSettingsActivity.this, values[pos], detected);
+                    } else {
+                        prefs.edit().putString(key, values[pos]).apply();
+                    }
                     notifyConfigChanged();
                 }
                 first = false;
