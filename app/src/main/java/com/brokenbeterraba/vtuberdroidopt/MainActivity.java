@@ -78,25 +78,31 @@ public final class MainActivity extends Activity {
         requestStartupPermissions();
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        int desiredTheme = ThemeHelper.resolveStyle(this);
+        if (appliedThemeStyle != 0 && appliedThemeStyle != desiredTheme) recreate();
+    }
+
     private void buildNativeUi() {
         int pad = dp(16);
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(pad, pad, pad, pad);
-        root.setBackgroundColor(Color.rgb(248, 247, 250));
+        root.setBackgroundColor(ThemeHelper.background(this));
         scroll.addView(root);
 
         TextView title = new TextView(this);
         title.setText("VtuberDroid Opt");
         title.setTextSize(24);
-        title.setTextColor(Color.rgb(38, 31, 46));
+        title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Live2D nativo • overlay transparente • baixo consumo");
         subtitle.setTextSize(13);
-        subtitle.setTextColor(Color.DKGRAY);
+        subtitle.setTextColor(ThemeHelper.secondaryText(this));
         root.addView(subtitle);
 
         LinearLayout navigation = new LinearLayout(this);
@@ -127,7 +133,7 @@ public final class MainActivity extends Activity {
 
         cameraSwitch = new Switch(this);
         cameraSwitch.setText("Câmera / FaceTrack — reinicia e verifica a sessão");
-        cameraSwitch.setTextColor(Color.BLACK);
+        cameraSwitch.setTextColor(ThemeHelper.primaryText(this));
         cameraSwitch.setChecked(AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true));
         cameraSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (checked && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -156,7 +162,7 @@ public final class MainActivity extends Activity {
 
         micSwitch = new Switch(this);
         micSwitch.setText("Microfone (lip sync por volume)");
-        micSwitch.setTextColor(Color.BLACK);
+        micSwitch.setTextColor(ThemeHelper.primaryText(this));
         micSwitch.setChecked(AppSettings.bool(this, AppSettings.MIC_ENABLED, false));
         micSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (checked && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -170,7 +176,7 @@ public final class MainActivity extends Activity {
 
         touchSwitch = new Switch(this);
         touchSwitch.setText("Ignorar toques (pass-through)");
-        touchSwitch.setTextColor(Color.BLACK);
+        touchSwitch.setTextColor(ThemeHelper.primaryText(this));
         touchSwitch.setOnCheckedChangeListener((b, checked) ->
                 sendBoolean(OverlayService.ACTION_TOUCH, checked));
         root.addView(touchSwitch);
@@ -179,7 +185,7 @@ public final class MainActivity extends Activity {
                 getSharedPreferences("vtuberdroid_touch", MODE_PRIVATE);
         touchGazeSwitch = new Switch(this);
         touchGazeSwitch.setText("Olhar acompanha onde toco na tela (opcional / ADB)");
-        touchGazeSwitch.setTextColor(Color.BLACK);
+        touchGazeSwitch.setTextColor(ThemeHelper.primaryText(this));
         touchGazeSwitch.setChecked(touchPreferences.getBoolean("gaze_enabled", false));
         touchGazeSwitch.setOnCheckedChangeListener((b, checked) -> {
             touchPreferences.edit().putBoolean("gaze_enabled", checked).apply();
@@ -200,7 +206,7 @@ public final class MainActivity extends Activity {
         TextView touchNote = new TextView(this);
         touchNote.setText("A captura é opcional. Depois de iniciada, continua mesmo se você sair da tela de depuração; para encerrar, use Parar captura ADB.");
         touchNote.setTextSize(12);
-        touchNote.setTextColor(Color.DKGRAY);
+        touchNote.setTextColor(ThemeHelper.secondaryText(this));
         root.addView(touchNote);
 
         TextView scaleLabel = new TextView(this);
@@ -208,7 +214,7 @@ public final class MainActivity extends Activity {
                 getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE);
         int initialScalePercent = Math.round(overlayPrefs.getFloat("scale", 1.0f) * 100.0f);
         scaleLabel.setText("Escala do personagem: " + initialScalePercent + "%");
-        scaleLabel.setTextColor(Color.DKGRAY);
+        scaleLabel.setTextColor(ThemeHelper.secondaryText(this));
         root.addView(scaleLabel);
 
         SeekBar scale = new SeekBar(this);
@@ -254,7 +260,7 @@ public final class MainActivity extends Activity {
         root.addView(exportLogs);
 
         status = new TextView(this);
-        status.setTextColor(Color.rgb(55, 48, 62));
+        status.setTextColor(ThemeHelper.secondaryText(this));
         status.setTextSize(13);
         status.setPadding(0, dp(10), 0, dp(10));
         root.addView(status);
@@ -262,7 +268,7 @@ public final class MainActivity extends Activity {
         TextView modelsTitle = new TextView(this);
         modelsTitle.setText("Modelos Live2D");
         modelsTitle.setTextSize(18);
-        modelsTitle.setTextColor(Color.rgb(38, 31, 46));
+        modelsTitle.setTextColor(ThemeHelper.primaryText(this));
         root.addView(modelsTitle);
 
         modelList = new LinearLayout(this);
@@ -272,7 +278,7 @@ public final class MainActivity extends Activity {
         TextView foot = new TextView(this);
         foot.setText("Cada entrada representa um arquivo .model3.json. Texturas, motions, expressions e physics pertencem ao modelo e não aparecem como personagens separados.");
         foot.setTextSize(12);
-        foot.setTextColor(Color.DKGRAY);
+        foot.setTextColor(ThemeHelper.secondaryText(this));
         foot.setPadding(0, dp(16), 0, dp(8));
         root.addView(foot);
 
@@ -517,7 +523,7 @@ public final class MainActivity extends Activity {
                 String ids = expressionParameterSummary(expression);
                 parameters.setText(ids.isEmpty() ? "Parâmetros: não identificados" : "Parâmetros: " + ids);
                 parameters.setTextSize(11);
-                parameters.setTextColor(Color.DKGRAY);
+                parameters.setTextColor(ThemeHelper.secondaryText(this));
                 textColumn.addView(fileName);
                 textColumn.addView(parameters);
                 row.addView(textColumn, new LinearLayout.LayoutParams(
