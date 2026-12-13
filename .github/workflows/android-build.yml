@@ -2,7 +2,7 @@ name: Android debug APK
 
 on:
   push:
-    branches: [main, 'feature/openvt-inspired-tracking-*', 'feature/face-track-stability-*', 'feature/camera-capture-lifecycle-*']
+    branches: [main, 'feature/openvt-inspired-tracking-*', 'feature/face-track-stability-*', 'feature/camera-capture-lifecycle-*', 'feature/facetrack-rewrite-*']
   pull_request:
     branches: [main]
   workflow_dispatch:
