@@ -28,13 +28,28 @@ final class CameraOrientationMath {
             int sensorOrientation, int clockwiseDeviceOrientation, boolean frontFacing) {
         int deviceDelta = frontFacing
                 ? clockwiseDeviceOrientation : -clockwiseDeviceOrientation;
-        return normalizeDegrees(sensorOrientation + deviceDelta);
+        int rotation = normalizeDegrees(sensorOrientation + deviceDelta);
+        return correctLandscapeUpsideDown(rotation, clockwiseDeviceOrientation);
     }
 
     static int inputRotationFromDisplay(
             int sensorOrientation, int counterClockwiseDisplayRotation, boolean frontFacing) {
         int displayDelta = frontFacing
                 ? -counterClockwiseDisplayRotation : counterClockwiseDisplayRotation;
-        return normalizeDegrees(sensorOrientation + displayDelta);
+        int rotation = normalizeDegrees(sensorOrientation + displayDelta);
+        return correctLandscapeUpsideDown(rotation, counterClockwiseDisplayRotation);
+    }
+
+    /**
+     * On this capture path, landscape frames arrive upside down relative to the
+     * display. Apply a 180-degree frame rotation only in the two landscape
+     * quadrants; portrait orientation remains unchanged.
+     */
+    static int correctLandscapeUpsideDown(int inputRotation, int deviceOrientation) {
+        int orientation = normalizeDegrees(deviceOrientation);
+        if (orientation == 90 || orientation == 270) {
+            return normalizeDegrees(inputRotation + 180);
+        }
+        return normalizeDegrees(inputRotation);
     }
 }
