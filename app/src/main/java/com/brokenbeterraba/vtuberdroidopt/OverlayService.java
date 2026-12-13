@@ -596,7 +596,7 @@ public final class OverlayService extends Service {
             restartRenderEngine();
         } else if (ACTION_EXPRESSION.equals(action)) {
             String path = intent.getStringExtra(EXTRA_ASSET_PATH);
-            if (nativeLoaded && renderThread != null && renderThread.isAlive() && path != null) {
+            if (nativeLoaded && renderThread != null && renderThread.isAlive() && path != null && isAssetInsideActiveModel(path)) {
                 nativePlayExpression(path);
                 VtuberLog.i("ModelAnimation", "Expression queued: " + path);
             } else {
@@ -604,7 +604,7 @@ public final class OverlayService extends Service {
             }
         } else if (ACTION_MOTION.equals(action)) {
             String path = intent.getStringExtra(EXTRA_ASSET_PATH);
-            if (nativeLoaded && renderThread != null && renderThread.isAlive() && path != null) {
+            if (nativeLoaded && renderThread != null && renderThread.isAlive() && path != null && isAssetInsideActiveModel(path)) {
                 nativePlayMotion(path);
                 VtuberLog.i("ModelAnimation", "Motion queued: " + path);
             } else {
@@ -648,6 +648,19 @@ public final class OverlayService extends Service {
             }
         }
         return START_STICKY;
+    }
+
+    private boolean isAssetInsideActiveModel(String assetPath) {
+        if (selectedModelPath == null || selectedModelPath.isEmpty()) return false;
+        try {
+            java.io.File model = new java.io.File(selectedModelPath).getCanonicalFile();
+            java.io.File root = model.getParentFile();
+            java.io.File asset = new java.io.File(assetPath).getCanonicalFile();
+            return root != null && asset.toPath().startsWith(root.toPath());
+        } catch (java.io.IOException error) {
+            VtuberLog.w("ModelAnimation", "Could not validate animation path: " + error);
+            return false;
+        }
     }
 
     private void ensureOverlay() {
