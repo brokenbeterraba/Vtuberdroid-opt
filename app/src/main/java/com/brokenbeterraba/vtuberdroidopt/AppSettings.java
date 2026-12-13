@@ -45,6 +45,7 @@ public final class AppSettings {
         if (!preferences.getBoolean("facetrack_stable_020_camera_default_applied", false)) {
             preferences.edit()
                     .putString(CAMERA_FACING, "front")
+                    .putInt(SENSITIVITY_BLINK, 100)
                     .putBoolean("facetrack_stable_020_camera_default_applied", true)
                     .apply();
         }
