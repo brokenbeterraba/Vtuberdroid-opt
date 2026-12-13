@@ -2,6 +2,8 @@ use std::{
     ffi::{CStr, c_char, c_void},
     io::{self, Cursor},
     fs,
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     ptr::NonNull,
     sync::{
@@ -10,7 +12,7 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use image::{ImageFormat, imageops::FilterType};
@@ -58,7 +60,9 @@ enum EngineCommand {
     StopExpressions,
     StopMotions,
     SetVariant { path: PathBuf, enabled: bool },
+}
 static ENGINE_COMMANDS: Mutex<Vec<EngineCommand>> = Mutex::new(Vec::new());
+static MODEL_CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 const MAX_SOURCE_TEXTURE_SIDE: u32 = 4096;
 const MAX_TOTAL_TEXTURE_BYTES: u64 = 100 * 1024 * 1024;
@@ -70,15 +74,17 @@ struct MobileAssets {
     decoded_budget: Mutex<u64>,
     max_texture_side: u32,
     decoded_budget_limit: u64,
+    cache_dir: Option<PathBuf>,
 }
 
 impl MobileAssets {
-    fn new(max_texture_side: u32, memory_budget_mb: u32) -> Self {
+    fn new(max_texture_side: u32, memory_budget_mb: u32, cache_dir: Option<PathBuf>) -> Self {
         Self {
             decode_lock: Mutex::new(()),
             decoded_budget: Mutex::new(0),
             max_texture_side: max_texture_side.clamp(128, 4096),
             decoded_budget_limit: u64::from(memory_budget_mb.clamp(8, 256)) * 1024 * 1024,
+            cache_dir,
         }
     }
 
@@ -176,6 +182,38 @@ impl MobileAssets {
         }
 
         Ok(output)
+    }
+}
+
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || bytes.get(0..8) != Some(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    Some((
+        u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?),
+        u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?),
+    ))
+}
+
+fn trim_resized_texture_cache(directory: &Path) {
+    const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+    const TARGET_CACHE_BYTES: u64 = 192 * 1024 * 1024;
+    let Ok(entries) = fs::read_dir(directory) else { return; };
+    let mut files = Vec::new();
+    let mut total = 0_u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() { continue; }
+        let Ok(metadata) = entry.metadata() else { continue; };
+        let size = metadata.len();
+        total = total.saturating_add(size);
+        files.push((metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH), size, path));
+    }
+    if total <= MAX_CACHE_BYTES { return; }
+    files.sort_by_key(|entry| entry.0);
+    for (_, size, path) in files {
+        if total <= TARGET_CACHE_BYTES { break; }
+        if fs::remove_file(path).is_ok() { total = total.saturating_sub(size); }
     }
 }
 
@@ -355,9 +393,11 @@ impl Engine {
         height: u32,
         model_path: &Path,
     ) -> Result<LoadedAvatar, String> {
+        let cache_dir = MODEL_CACHE_DIR.lock().ok().and_then(|directory| directory.clone());
         let source = MobileAssets::new(
             TEXTURE_SIDE.load(Ordering::Relaxed),
             TEXTURE_BUDGET_MB.load(Ordering::Relaxed),
+            cache_dir,
         );
         let loaded = load_model_runtime_from_source(model_path, &source)
             .map_err(|e| format!("model load failed: {e}"))?;
@@ -1281,6 +1321,16 @@ pub extern "C" fn vtuber_engine_set_variant(path: *const c_char, enabled: bool) 
             path: PathBuf::from(value),
             enabled,
         });
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_cache_directory(path: *const c_char) {
+    if path.is_null() { return; }
+    let value = unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned();
+    if value.trim().is_empty() { return; }
+    if let Ok(mut directory) = MODEL_CACHE_DIR.lock() {
+        *directory = Some(PathBuf::from(value));
     }
 }
 
