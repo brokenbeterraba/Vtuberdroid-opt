@@ -11,6 +11,7 @@ import android.content.ComponentName;
 import android.content.ServiceConnection;
 import android.content.ComponentCallbacks;
 import android.content.res.Configuration;
+import android.hardware.display.DisplayManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
