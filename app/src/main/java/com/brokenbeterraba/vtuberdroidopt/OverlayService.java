@@ -643,9 +643,22 @@ public final class OverlayService extends Service {
                 VtuberLog.w("ModelAnimation", "Motion request ignored: overlay renderer is not running");
             }
         } else if (ACTION_STOP_EXPRESSIONS.equals(action)) {
-            if (nativeLoaded && renderThread != null && renderThread.isAlive()) nativeStopExpressions();
+            if (nativeLoaded) {
+                // The native engine queues stop commands until the next frame.
+                // Do not drop a user action merely because the SurfaceView/render
+                // thread has not started yet.
+                nativeStopExpressions();
+                VtuberLog.i("ModelAnimation", "Stop-expressions command queued");
+            } else {
+                VtuberLog.w("ModelAnimation", "Stop-expressions ignored: native engine unavailable");
+            }
         } else if (ACTION_STOP_MOTIONS.equals(action)) {
-            if (nativeLoaded && renderThread != null && renderThread.isAlive()) nativeStopMotions();
+            if (nativeLoaded) {
+                nativeStopMotions();
+                VtuberLog.i("ModelAnimation", "Stop-motions command queued");
+            } else {
+                VtuberLog.w("ModelAnimation", "Stop-motions ignored: native engine unavailable");
+            }
         } else if (ACTION_CAMERA.equals(action)) {
             cameraDesiredEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
             AppSettings.prefs(this).edit().putBoolean(AppSettings.CAMERA_ENABLED, cameraDesiredEnabled).apply();
