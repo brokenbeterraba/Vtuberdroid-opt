@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
     private android.content.BroadcastReceiver cameraStatusReceiver;
     private android.content.BroadcastReceiver shutdownReceiver;
     private int appliedThemeStyle;
+    private String appliedLanguage;
     private final android.os.Handler loadingHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private int loadingFrame;
     private boolean loadingCamera;
@@ -80,6 +81,7 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         ThemeHelper.apply(this);
         appliedThemeStyle = ThemeHelper.resolveStyle(this);
+        appliedLanguage = AppSettings.language(this);
         super.onCreate(state);
         AppSettings.migrateStable020CameraDefault(this);
         VtuberLog.initialize(this);
@@ -121,7 +123,12 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         int desiredTheme = ThemeHelper.resolveStyle(this);
-        if (appliedThemeStyle != 0 && appliedThemeStyle != desiredTheme) recreate();
+        String desiredLanguage = AppSettings.language(this);
+        if ((appliedThemeStyle != 0 && appliedThemeStyle != desiredTheme)
+                || (appliedLanguage != null && !appliedLanguage.equals(desiredLanguage))) {
+            appliedLanguage = desiredLanguage;
+            recreate();
+        }
     }
 
     private void buildNativeUi() {
@@ -134,13 +141,13 @@ public final class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("VtuberDroid Opt");
+        title.setText(AppSettings.text(this, "VtuberDroid Opt"));
         title.setTextSize(24);
         title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Live2D nativo • overlay transparente • baixo consumo");
+        subtitle.setText(AppSettings.text(this, "Live2D nativo • overlay transparente • baixo consumo"));
         subtitle.setTextSize(13);
         subtitle.setTextColor(ThemeHelper.secondaryText(this));
         root.addView(subtitle);
@@ -171,7 +178,7 @@ public final class MainActivity extends Activity {
         root.addView(stop);
 
         cameraSwitch = new Switch(this);
-        cameraSwitch.setText("Câmera / FaceTrack — reinicia e verifica a sessão");
+        cameraSwitch.setText(AppSettings.text(this, "Câmera / FaceTrack — reinicia e verifica a sessão"));
         cameraSwitch.setTextColor(ThemeHelper.primaryText(this));
         cameraSwitch.setChecked(AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true));
         cameraSwitch.setOnCheckedChangeListener((b, checked) -> {
@@ -200,7 +207,7 @@ public final class MainActivity extends Activity {
         root.addView(restartCamera);
 
         micSwitch = new Switch(this);
-        micSwitch.setText("Microfone (lip sync por volume)");
+        micSwitch.setText(AppSettings.text(this, "Microfone (lip sync por volume)"));
         micSwitch.setTextColor(ThemeHelper.primaryText(this));
         micSwitch.setChecked(AppSettings.bool(this, AppSettings.MIC_ENABLED, false));
         micSwitch.setOnCheckedChangeListener((b, checked) -> {
@@ -214,7 +221,7 @@ public final class MainActivity extends Activity {
         root.addView(micSwitch);
 
         touchSwitch = new Switch(this);
-        touchSwitch.setText("Ignorar toques (pass-through)");
+        touchSwitch.setText(AppSettings.text(this, "Ignorar toques (pass-through)"));
         touchSwitch.setTextColor(ThemeHelper.primaryText(this));
         touchSwitch.setOnCheckedChangeListener((b, checked) ->
                 sendBoolean(OverlayService.ACTION_TOUCH, checked));
@@ -223,7 +230,7 @@ public final class MainActivity extends Activity {
         android.content.SharedPreferences touchPreferences =
                 getSharedPreferences("vtuberdroid_touch", MODE_PRIVATE);
         touchGazeSwitch = new Switch(this);
-        touchGazeSwitch.setText("Olhar acompanha onde toco na tela (opcional / ADB)");
+        touchGazeSwitch.setText(AppSettings.text(this, "Olhar acompanha onde toco na tela (opcional / ADB)"));
         touchGazeSwitch.setTextColor(ThemeHelper.primaryText(this));
         touchGazeSwitch.setChecked(touchPreferences.getBoolean("gaze_enabled", false));
         touchGazeSwitch.setOnCheckedChangeListener((b, checked) -> {
@@ -354,7 +361,7 @@ public final class MainActivity extends Activity {
 
     private Button button(String text) {
         Button b = new Button(this);
-        b.setText(text);
+        b.setText(AppSettings.text(this, text));
         b.setAllCaps(false);
         return b;
     }

@@ -113,6 +113,53 @@ public final class AppSettings {
         return locale == null ? "pt" : locale.getLanguage();
     }
 
+    public static String text(Context context, String source) {
+        String lang = language(context);
+        if ("pt".equals(lang) || source == null) return source;
+        String[] pt = {
+            "Principal","Avançada","Iniciar personagem flutuante","Parar overlay e rastreamento",
+            "Câmera / FaceTrack — reinicia e verifica a sessão","Calibrar FaceTrack agora (olhar neutro por 1 segundo)",
+            "Reiniciar câmera agora","Microfone (lip sync por volume)","Ignorar toques (pass-through)",
+            "Olhar acompanha onde toco na tela (opcional / ADB)","Configurar Depuração Wi-Fi / olhar por toque",
+            "Abrir pasta / permissões","Procurar modelos em /vtuberdroid","Selecionar arquivo JSON do modelo (.model3.json)",
+            "Diagnóstico visual FaceTrack (câmera + pontos)","Configurações avançadas","Tema do aplicativo",
+            "Câmera","Resolução da câmera","FPS da câmera","FPS do renderizador Live2D","FPS da física Live2D",
+            "Idioma do aplicativo","Automático (idioma do sistema)","Português","Salvar configurações",
+            "Sensibilidade do rastreamento facial","Movimento da cabeça (esquerda/direita)",
+            "Inclinação da cabeça (cima/baixo)","Piscar dos olhos","Abertura da boca","Direção do olhar",
+            "Expressões (sobrancelhas, sorriso e olhos)","Suavização do movimento","Recalibração automática",
+            "Detecção do rosto","Presença do rosto","Rastreamento do rosto","Resolução original","FPS original"
+        };
+        String[] en = {
+            "Home","Advanced","Start floating avatar","Stop overlay and tracking",
+            "Camera / FaceTrack — restart and check session","Calibrate FaceTrack now (look straight for 1 second)",
+            "Restart camera now","Microphone (volume lip sync)","Ignore touches (pass-through)",
+            "Gaze follows screen touch (optional / ADB)","Configure Wi-Fi debugging / touch gaze",
+            "Open folder / permissions","Scan models in /vtuberdroid","Select model JSON file (.model3.json)",
+            "FaceTrack visual diagnostics (camera + landmarks)","Advanced settings","App theme",
+            "Camera","Camera resolution","Camera FPS","Live2D renderer FPS","Live2D physics FPS",
+            "App language","Automatic (system language)","Português","Save settings",
+            "Face tracking sensitivity","Head movement (left/right)","Head tilt (up/down)","Eye blinking",
+            "Mouth opening","Gaze direction","Expressions (eyebrows, smile and eyes)","Motion smoothing",
+            "Automatic recentering","Face detection","Face presence","Face tracking","Original resolution","Original FPS"
+        };
+        String[] es = {
+            "Inicio","Avanzado","Iniciar avatar flotante","Detener overlay y seguimiento",
+            "Cámara / FaceTrack — reiniciar y comprobar sesión","Calibrar FaceTrack ahora (mirar al frente durante 1 segundo)",
+            "Reiniciar cámara ahora","Micrófono (sincronización labial por volumen)","Ignorar toques (paso directo)",
+            "La mirada sigue el toque en pantalla (opcional / ADB)","Configurar depuración Wi-Fi / mirada táctil",
+            "Abrir carpeta / permisos","Buscar modelos en /vtuberdroid","Seleccionar archivo JSON del modelo (.model3.json)",
+            "Diagnóstico visual FaceTrack (cámara + puntos)","Configuración avanzada","Tema de la aplicación",
+            "Cámara","Resolución de cámara","FPS de cámara","FPS del renderizador Live2D","FPS de la física Live2D",
+            "Idioma de la aplicación","Automático (idioma del sistema)","Português","Guardar configuración",
+            "Sensibilidad del seguimiento facial","Movimiento de cabeza (izquierda/derecha)","Inclinación de cabeza (arriba/abajo)",
+            "Parpadeo","Apertura de boca","Dirección de la mirada","Expresiones (cejas, sonrisa y ojos)","Suavizado del movimiento",
+            "Recentrado automático","Detección de rostro","Presencia del rostro","Seguimiento del rostro","Resolución original","FPS original"
+        };
+        for (int i=0; i<pt.length; i++) if (pt[i].equals(source)) return "en".equals(lang) ? en[i] : es[i];
+        return source;
+    }
+
     /**
      * The 0.20 stable FaceTrack restore defaults to the selfie camera once.
      * Preserve all other user preferences; the facing can still be changed in settings.

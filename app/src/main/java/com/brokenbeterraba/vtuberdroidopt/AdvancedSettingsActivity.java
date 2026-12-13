@@ -106,7 +106,7 @@ public final class AdvancedSettingsActivity extends Activity {
         root.addView(recenter);
 
         Button save = new Button(this);
-        save.setText("Salvar configurações");
+        save.setText(AppSettings.text(this, "Salvar configurações"));
         save.setAllCaps(false);
         save.setOnClickListener(v -> {
             prefs.edit().putBoolean(AppSettings.AUTO_RECENTER_LOST, recenter.isChecked())
@@ -116,7 +116,7 @@ public final class AdvancedSettingsActivity extends Activity {
             Intent update = new Intent(this, OverlayService.class);
             update.setAction(OverlayService.ACTION_CONFIG);
             startServiceCompat(update);
-            Toast.makeText(this, "Configurações salvas.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, AppSettings.text(this, "Configurações salvas."), Toast.LENGTH_SHORT).show();
             if (!languageBefore.equals(AppSettings.string(this, AppSettings.APP_LANGUAGE, "system"))) recreate();
             finish();
         });
@@ -126,7 +126,7 @@ public final class AdvancedSettingsActivity extends Activity {
 
     private void addNote(LinearLayout root, String text) {
         TextView note = new TextView(this);
-        note.setText(text);
+        note.setText(AppSettings.text(this, text));
         note.setTextSize(12);
         note.setTextColor(ThemeHelper.secondaryText(this));
         note.setPadding(0, dp(8), 0, dp(8));
@@ -136,13 +136,15 @@ public final class AdvancedSettingsActivity extends Activity {
     private void addSpinner(LinearLayout root, String label, String[] labels,
                             String key, String[] values, String fallback) {
         TextView text = new TextView(this);
-        text.setText(label);
+        text.setText(AppSettings.text(this, label));
         text.setTextColor(ThemeHelper.primaryText(this));
         text.setTextSize(14);
         text.setPadding(0, dp(10), 0, dp(2));
         root.addView(text);
         Spinner spinner = new Spinner(this);
-        spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
+        String[] localizedLabels = new String[labels.length];
+        for (int i = 0; i < labels.length; i++) localizedLabels[i] = AppSettings.text(this, labels[i]);
+        spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, localizedLabels));
         String current = prefs.getString(key, fallback);
         int selected = 0;
         for (int i=0;i<values.length;i++) if (values[i].equals(current)) selected=i;
@@ -164,7 +166,7 @@ public final class AdvancedSettingsActivity extends Activity {
 
     private void addSeek(LinearLayout root, String label, String key, int min, int max, int fallback, String suffix) {
         TextView value = new TextView(this);
-        value.setText(label + ": " + prefs.getInt(key, fallback) + suffix);
+        value.setText(AppSettings.text(this, label) + ": " + prefs.getInt(key, fallback) + suffix);
         value.setTextColor(ThemeHelper.secondaryText(this));
         value.setPadding(0, dp(10), 0, 0);
         root.addView(value);
@@ -174,7 +176,7 @@ public final class AdvancedSettingsActivity extends Activity {
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar b, int p, boolean user) {
                 int n=min+p;
-                value.setText(label + ": " + n + suffix);
+                value.setText(AppSettings.text(AdvancedSettingsActivity.this, label) + ": " + n + suffix);
                 prefs.edit().putInt(key,n).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar b) { }
