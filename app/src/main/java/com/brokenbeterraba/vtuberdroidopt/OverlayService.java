@@ -155,12 +155,14 @@ public final class OverlayService extends Service {
                                               float mouthForm, float browLeft, float browRight,
                                               float eyeSquintLeft, float eyeSquintRight,
                                               float cheekPuff, float smoothing);
-    private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb, int renderFps);
+    private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb, int renderFps, int physicsFps);
 
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
     private SurfaceView surfaceView;
     private SurfaceHolder.Callback surfaceCallback;
+    private int requestedRenderBufferWidth;
+    private int requestedRenderBufferHeight;
     private Thread renderThread;
     private String selectedModelPath;
     private boolean touchThrough;
@@ -601,10 +603,11 @@ public final class OverlayService extends Service {
             if (wasCameraRunning && cameraDesiredEnabled) {
                 requestCameraRestart("Configuração de câmera alterada", true);
             }
+            applyRenderBufferSize();
             if (nativeLoaded) {
                 int newTextureSide = AppSettings.textureSide(this);
                 int newTextureBudget = AppSettings.textureBudget(this);
-                nativeSetTextureConfig(newTextureSide, newTextureBudget, AppSettings.renderFps(this));
+                nativeSetTextureConfig(newTextureSide, newTextureBudget, AppSettings.renderFps(this), AppSettings.physicsFps(this));
                 boolean texturesChanged = newTextureSide != appliedTextureSide
                         || newTextureBudget != appliedTextureBudgetMb;
                 // Camera/FPS/sensitivity changes do not require tearing down Live2D.
@@ -638,13 +641,18 @@ public final class OverlayService extends Service {
             @Override
             public void surfaceCreated(SurfaceHolder callbackHolder) {
                 VtuberLog.i("OverlaySurface", "surfaceCreated");
-                startRenderEngineIfReady();
+                surfaceView.post(() -> {
+                    applyRenderBufferSize();
+                    startRenderEngineIfReady();
+                });
             }
 
             @Override
             public void surfaceChanged(SurfaceHolder callbackHolder, int format,
                                        int width, int height) {
                 VtuberLog.i("OverlaySurface", "surfaceChanged " + width + "x" + height);
+                requestedRenderBufferWidth = width;
+                requestedRenderBufferHeight = height;
                 if (nativeLoaded) nativeResize(Math.max(1, width), Math.max(1, height));
             }
 
@@ -689,6 +697,25 @@ public final class OverlayService extends Service {
         }
     }
 
+    /** Sets the SurfaceView buffer resolution independently from its on-screen size. */
+    private void applyRenderBufferSize() {
+        SurfaceView view = surfaceView;
+        if (view == null) return;
+        int viewWidth = view.getWidth();
+        int viewHeight = view.getHeight();
+        if (viewWidth <= 0 || viewHeight <= 0) return;
+        int scalePercent = AppSettings.renderScale(this);
+        int bufferWidth = Math.max(1, viewWidth * scalePercent / 100);
+        int bufferHeight = Math.max(1, viewHeight * scalePercent / 100);
+        if (bufferWidth == requestedRenderBufferWidth
+                && bufferHeight == requestedRenderBufferHeight) return;
+        requestedRenderBufferWidth = bufferWidth;
+        requestedRenderBufferHeight = bufferHeight;
+        VtuberLog.i("Renderer", "Applying render buffer " + bufferWidth + "x" + bufferHeight
+                + " (" + scalePercent + "% of overlay size)");
+        view.getHolder().setFixedSize(bufferWidth, bufferHeight);
+    }
+
     private void startRenderEngineIfReady() {
         if (!nativeLoaded) {
             VtuberLog.e("Renderer", "Native engine unavailable; cannot start renderer", null);
@@ -715,7 +742,7 @@ public final class OverlayService extends Service {
         if (nativeLoaded) {
             appliedTextureSide = AppSettings.textureSide(this);
             appliedTextureBudgetMb = AppSettings.textureBudget(this);
-            nativeSetTextureConfig(appliedTextureSide, appliedTextureBudgetMb, AppSettings.renderFps(this));
+            nativeSetTextureConfig(appliedTextureSide, appliedTextureBudgetMb, AppSettings.renderFps(this), AppSettings.physicsFps(this));
         }
         renderThread = new Thread(() -> {
             VtuberLog.i("Renderer", "Starting OpenGL ES renderer for " + modelPath
@@ -981,8 +1008,8 @@ public final class OverlayService extends Service {
                 stopCameraCaptureForGeneration(token);
                 return;
             }
-            final int wantedWidth = Math.min(640, AppSettings.cameraWidth(this));
-            final int wantedHeight = Math.min(480, AppSettings.cameraHeight(this));
+            final int wantedWidth = AppSettings.cameraWidth(this);
+            final int wantedHeight = AppSettings.cameraHeight(this);
             final double targetAspect = (double) wantedWidth / wantedHeight;
             final double targetArea = (double) wantedWidth * wantedHeight;
             final Size chosen = Collections.min(Arrays.asList(sizes), Comparator.comparingDouble(size -> {
