@@ -204,8 +204,6 @@ public final class OverlayService extends Service {
     private volatile int pendingDeviceOrientationDegrees = -1;
     private volatile long pendingDeviceOrientationSinceMs;
     private volatile int lastDisplayRotationDegrees = -1;
-    private volatile long lastOrientationRestartAtMs;
-    private static final long ORIENTATION_RESTART_DEBOUNCE_MS = 1200L;
 
     private AudioRecord audioRecord;
     private Thread audioThread;
@@ -1785,18 +1783,6 @@ public final class OverlayService extends Service {
             VtuberLog.i("CameraOrientation", "Display rotation changed without restarting "
                     + "Camera2; subsequent frames will carry the updated rotation metadata");
         }
-    }
-
-    private void requestOrientationCameraRestart(String reason) {
-        if (!cameraDesiredEnabled) return;
-        long now = SystemClock.elapsedRealtime();
-        if (now - lastOrientationRestartAtMs < ORIENTATION_RESTART_DEBOUNCE_MS) {
-            VtuberLog.i("CameraOrientation", "Restart coalesced by debounce: " + reason);
-            return;
-        }
-        lastOrientationRestartAtMs = now;
-        VtuberLog.i("CameraOrientation", "Scheduling fast camera restart: " + reason);
-        requestCameraRestart(reason, false);
     }
 
     private FaceLandmarker.FaceLandmarkerOptions buildFaceLandmarkerOptions(boolean useGpu) {
