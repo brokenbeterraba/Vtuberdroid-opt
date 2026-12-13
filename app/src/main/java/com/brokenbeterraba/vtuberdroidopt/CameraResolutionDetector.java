@@ -45,7 +45,6 @@ public final class CameraResolutionDetector {
             List<Size> candidates = new ArrayList<>();
             for (Size size : outputs) {
                 if (size == null || size.getWidth() <= 0 || size.getHeight() <= 0) continue;
-                long area = (long) size.getWidth() * size.getHeight();
                 double ratio = (double) Math.max(size.getWidth(), size.getHeight())
                         / Math.max(1, Math.min(size.getWidth(), size.getHeight()));
                 if (ratio >= 1.25 && ratio <= 2.0) {
