@@ -1018,7 +1018,15 @@ public final class OverlayService extends Service {
                     if (nativeLoaded) nativeSetLipSync(smoothed);
                 }
             } finally {
+                boolean failedWhileRunning = micRunning;
                 micRunning = false;
+                if (failedWhileRunning) {
+                    if (audioRecord == recorder) audioRecord = null;
+                    if (audioThread == Thread.currentThread()) audioThread = null;
+                    try { recorder.stop(); } catch (RuntimeException ignored) { }
+                    try { recorder.release(); } catch (RuntimeException ignored) { }
+                    VtuberLog.w("Microphone", "Audio capture ended unexpectedly; resources released");
+                }
                 if (nativeLoaded) {
                     nativeSetLipSync(0.0f);
                     nativeSetLipSyncActive(false);
