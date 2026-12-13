@@ -513,8 +513,12 @@ impl Engine {
                         model_root.join(reference.file()).canonicalize().ok().as_deref()
                             == Some(path.as_path())
                     });
-                    if !declared {
-                        warn!("[engine] rejected expression not declared by the active model3.json: {}", path.display());
+                    let standalone_live2d_expression = path.file_name()
+                        .and_then(|name| name.to_str())
+                        .map(|name| name.to_ascii_lowercase().ends_with(".exp3.json"))
+                        .unwrap_or(false);
+                    if !declared && !standalone_live2d_expression {
+                        warn!("[engine] rejected expression: it is neither declared by model3.json nor a standalone .exp3.json: {}", path.display());
                         continue;
                     }
                     match load_expression(&path) {
