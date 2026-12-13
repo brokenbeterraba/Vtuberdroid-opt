@@ -19,6 +19,7 @@ public final class AdvancedSettingsActivity extends Activity {
     private android.content.SharedPreferences prefs;
 
     @Override protected void onCreate(Bundle state) {
+        ThemeHelper.apply(this);
         super.onCreate(state);
         prefs = AppSettings.prefs(this);
         int pad = dp(16);
@@ -26,16 +27,18 @@ public final class AdvancedSettingsActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(pad, pad, pad, pad);
-        root.setBackgroundColor(Color.rgb(248,247,250));
+        root.setBackgroundColor(ThemeHelper.background(this));
         scroll.addView(root);
 
         TextView title = new TextView(this);
         title.setText("Configurações avançadas");
         title.setTextSize(23);
-        title.setTextColor(Color.rgb(38,31,46));
+        title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
-        addNote(root, "Configuração móvel recomendada: câmera 640 × 480 a 30 FPS, render e física a 30 FPS, texturas limitadas a 2048 px e orçamento de 128 MB. A textura original do modelo não é modificada; a redução ocorre apenas na cópia carregada na memória. Aparelhos mais potentes podem escolher 4096 px e mais memória.");
+        addNote(root, "Configuração móvel recomendada: captura de câmera em proporção nativa do sensor, processamento adaptado à memória disponível e orçamento padrão de texturas de 64 MB. A resolução selecionada define o detalhe desejado; o rastreador reduz o quadro inteiro sem cortar ou esticar a imagem.");
 
+        addSpinner(root, "Tema do aplicativo", new String[]{"Automático do sistema", "Claro", "Escuro"},
+                AppSettings.APP_THEME, new String[]{"system","light","dark"}, "system");
         addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
         addSpinner(root, "Resolução da captura facial", new String[]{"160 × 120", "320 × 240", "640 × 480 (padrão)", "1280 × 720 (720p)", "1920 × 1080 (1080p)", "3840 × 2160 (4K)"},
@@ -48,13 +51,13 @@ public final class AdvancedSettingsActivity extends Activity {
                 AppSettings.PHYSICS_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
         addSpinner(root, "Resolução máxima das texturas (4096 preserva texturas Live2D originais)", new String[]{"512 px", "1024 px", "2048 px", "4096 px (original)"},
                 AppSettings.TEXTURE_SIDE, new String[]{"512","1024","2048","4096"}, "2048");
-        addSpinner(root, "Orçamento de memória de texturas", new String[]{"64 MB", "128 MB", "192 MB", "256 MB"},
-                AppSettings.TEXTURE_BUDGET, new String[]{"64","128","192","256"}, "128");
+        addSpinner(root, "Orçamento de memória de texturas", new String[]{"32 MB", "64 MB (padrão)", "80 MB", "100 MB"},
+                AppSettings.TEXTURE_BUDGET, new String[]{"32","64","80","100"}, "64");
 
         addNote(root, "Sensibilidade do rastreamento facial");
         addSeek(root, "Movimento da cabeça (esquerda/direita)", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
         addSeek(root, "Inclinação da cabeça (cima/baixo)", AppSettings.SENSITIVITY_PITCH, 50, 300, 175, "%");
-        addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 165, "%");
+        addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 100, "%");
         addSeek(root, "Abertura da boca", AppSettings.SENSITIVITY_MOUTH, 50, 250, 150, "%");
         addSeek(root, "Direção do olhar", AppSettings.SENSITIVITY_GAZE, 50, 250, 135, "%");
         addSeek(root, "Expressões (sobrancelhas, sorriso e olhos)", AppSettings.SENSITIVITY_EXPRESSION, 50, 250, 160, "%");
@@ -72,7 +75,7 @@ public final class AdvancedSettingsActivity extends Activity {
         addNote(root, "Correção de piscada assimétrica");
         CheckBox eyeGeometry = new CheckBox(this);
         eyeGeometry.setText("Validar piscadas pela geometria das pálpebras");
-        eyeGeometry.setTextColor(Color.DKGRAY);
+        eyeGeometry.setTextColor(ThemeHelper.secondaryText(this));
         eyeGeometry.setChecked(AppSettings.bool(this, AppSettings.EYE_GEOMETRY_CORRECTION, true));
         root.addView(eyeGeometry);
         CheckBox linkBlink = new CheckBox(this);
@@ -130,7 +133,7 @@ public final class AdvancedSettingsActivity extends Activity {
                             String key, String[] values, String fallback) {
         TextView text = new TextView(this);
         text.setText(label);
-        text.setTextColor(Color.rgb(45,40,50));
+        text.setTextColor(ThemeHelper.primaryText(this));
         text.setTextSize(14);
         text.setPadding(0, dp(10), 0, dp(2));
         root.addView(text);
