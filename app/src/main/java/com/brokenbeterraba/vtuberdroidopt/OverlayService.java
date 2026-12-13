@@ -1886,8 +1886,10 @@ public final class OverlayService extends Service {
         float squintRight = expressionScore(blend, "eyeSquintRight");
         float blinkLeftAdjusted = blinkLeft;
         float blinkRightAdjusted = blinkRight;
+        List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
+        float leftEyeVisibility = eyeVisibility(landmarks, 362, 385, 387, 263, 373, 380);
+        float rightEyeVisibility = eyeVisibility(landmarks, 33, 160, 158, 133, 153, 144);
         if (AppSettings.bool(this, AppSettings.EYE_GEOMETRY_CORRECTION, true)) {
-            List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
             float leftEar = eyeAspectRatio(landmarks, 362, 385, 387, 263, 373, 380);
             float rightEar = eyeAspectRatio(landmarks, 33, 160, 158, 133, 153, 144);
             blinkLeftAdjusted = correctBlinkByEyeGeometry(blinkLeft, leftEar);
@@ -1897,6 +1899,13 @@ public final class OverlayService extends Service {
         // made smiling close the eyes even when the user was not blinking.
         float leftEyeOpen = clamp(1.0f - blinkLeftAdjusted * blinkGain, 0.0f, 1.0f);
         float rightEyeOpen = clamp(1.0f - blinkRightAdjusted * blinkGain, 0.0f, 1.0f);
+        // Keep independent winks when both eyes are visible. If the model exposes
+        // per-landmark visibility and hair/fringe hides one eye, infer that eye's
+        // openness from the visible eye instead of turning the fringe into a blink.
+        leftEyeOpen = FaceOcclusionMath.borrowFromVisibleEye(
+                leftEyeOpen, rightEyeOpen, leftEyeVisibility, rightEyeVisibility);
+        rightEyeOpen = FaceOcclusionMath.borrowFromVisibleEye(
+                rightEyeOpen, leftEyeOpen, rightEyeVisibility, leftEyeVisibility);
         // Preserve independent winks when facing forward. When the head turns
         // and one eyelid becomes occluded, borrow the more reliable open eye.
         if (AppSettings.linkBlinkWhenTurned(this)) {
@@ -1909,9 +1918,16 @@ public final class OverlayService extends Service {
 
         float lookLeft = score(blend, "eyeLookOutLeft") - score(blend, "eyeLookInLeft");
         float lookRight = score(blend, "eyeLookInRight") - score(blend, "eyeLookOutRight");
-        float gazeX = clamp((lookLeft + lookRight) * 0.5f * gazeGain, -1.0f, 1.0f);
-        float gazeUp = (score(blend, "eyeLookUpLeft") + score(blend, "eyeLookUpRight")) * 0.5f;
-        float gazeDown = (score(blend, "eyeLookDownLeft") + score(blend, "eyeLookDownRight")) * 0.5f;
+        float gazeX = clamp(FaceOcclusionMath.visibilityWeightedAverage(
+                lookLeft, lookRight, leftEyeVisibility, rightEyeVisibility) * gazeGain, -1.0f, 1.0f);
+        float gazeUpLeft = score(blend, "eyeLookUpLeft");
+        float gazeUpRight = score(blend, "eyeLookUpRight");
+        float gazeDownLeft = score(blend, "eyeLookDownLeft");
+        float gazeDownRight = score(blend, "eyeLookDownRight");
+        float gazeUp = FaceOcclusionMath.visibilityWeightedAverage(
+                gazeUpLeft, gazeUpRight, leftEyeVisibility, rightEyeVisibility);
+        float gazeDown = FaceOcclusionMath.visibilityWeightedAverage(
+                gazeDownLeft, gazeDownRight, leftEyeVisibility, rightEyeVisibility);
         float gazeY = clamp((gazeUp - gazeDown) * gazeGain, -1.0f, 1.0f);
 
         float jaw = expressionScore(blend, "jawOpen");
@@ -1961,7 +1977,7 @@ public final class OverlayService extends Service {
         if (now - lastFaceDiagnosticsTimestamp >= 1500L) {
             lastFaceDiagnosticsTimestamp = now;
             VtuberLog.i("FaceTrack", String.format(java.util.Locale.US,
-                    "pose=(%.1f,%.1f,%.1f) matrix=[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d gaze=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
+                    "pose=(%.1f,%.1f,%.1f) matrix=[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d gaze=(%.2f,%.2f) eyeVisibility=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
                     yaw, pitch, roll,
                     matrix != null && matrix.length >= 16 ? matrix[0] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[1] : 0.0f,
@@ -1970,11 +1986,29 @@ public final class OverlayService extends Service {
                     matrix != null && matrix.length >= 16 ? matrix[9] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[10] : 0.0f,
                     lastInferenceRotation, deviceOrientationDegrees, getDisplayRotationDegrees(),
-                    gazeX, gazeY, blinkLeft, blinkRight,
-                    blinkLeftAdjusted, blinkRightAdjusted,
+                    gazeX, gazeY, leftEyeVisibility, rightEyeVisibility,
+                    blinkLeft, blinkRight, blinkLeftAdjusted, blinkRightAdjusted,
                     mouthOpen, smile, frown, mouthPress, noseSneer, browLeft, browRight,
                     squintLeft, squintRight, expressionBaselineReady ? "ready" : "calibrating"));
         }
+    }
+
+    private float eyeVisibility(List<NormalizedLandmark> points, int... indices) {
+        if (points == null) return -1.0f;
+        float total = 0.0f;
+        int count = 0;
+        for (int index : indices) {
+            if (index < 0 || index >= points.size()) continue;
+            java.util.Optional<Float> visibility = points.get(index).visibility();
+            if (visibility == null || !visibility.isPresent()) continue;
+            float value = visibility.get();
+            if (!Float.isFinite(value)) continue;
+            total += clamp(value, 0.0f, 1.0f);
+            count++;
+        }
+        // Some MediaPipe model bundles do not emit visibility. Unknown must not
+        // be interpreted as occluded; the normal two-eye tracking path remains.
+        return count == 0 ? -1.0f : total / count;
     }
 
     private float eyeAspectRatio(List<NormalizedLandmark> points,
