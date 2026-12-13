@@ -14,6 +14,7 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ScrollView;
@@ -26,6 +27,8 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -300,8 +303,19 @@ public final class MainActivity extends Activity {
     }
 
 
-    private void selectModel(File modelFile, String label) {
+    private String modelPreferenceKey(File modelFile) {
+        try { return modelFile.getCanonicalPath(); }
+        catch (java.io.IOException ignored) { return modelFile.getAbsolutePath(); }
+    }
+
+    private void persistSelectedModel(File modelFile) {
         selectedModelPath = modelFile.getAbsolutePath();
+        getSharedPreferences("vtuberdroid_app", MODE_PRIVATE).edit()
+                .putString("last_model_path", modelPreferenceKey(modelFile)).apply();
+    }
+
+    private void selectModel(File modelFile, String label) {
+        persistSelectedModel(modelFile);
         status.setText("Selecionado: " + label + "\\nToque em Iniciar personagem flutuante.");
         if (overlayStarted) {
             Intent change = new Intent(this, OverlayService.class);
@@ -324,7 +338,7 @@ public final class MainActivity extends Activity {
         });
         menu.getMenu().add("Cabelos / roupas / acessórios…").setOnMenuItemClickListener(item -> {
             selectModel(modelFile, label);
-            showExpressionPicker(modelFile);
+            showModelVariantPicker(modelFile);
             return true;
         });
         menu.getMenu().add("Selecionar animação (motion)…").setOnMenuItemClickListener(item -> {
@@ -431,6 +445,172 @@ public final class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("Falha ao ler opções do modelo")
                     .setMessage(error.getMessage()).setPositiveButton("OK", null).show();
         }
+    }
+
+    private void showModelVariantPicker(File modelFile) {
+        try {
+            ArrayList<File> files = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            JSONArray declared = readModelReferences(modelFile).optJSONArray("Expressions");
+            if (declared != null) {
+                for (int i = 0; i < declared.length(); i++) {
+                    JSONObject entry = declared.optJSONObject(i);
+                    if (entry == null) continue;
+                    String relative = entry.optString("File", "").trim();
+                    if (!relative.isEmpty()) addExpressionFile(
+                            new File(modelFile.getParentFile(), relative), files, seen);
+                }
+            }
+            scanExpressionFiles(modelFile.getParentFile(), files, seen, 0);
+            if (files.isEmpty()) {
+                Toast.makeText(this, "Nenhum arquivo .exp3.json encontrado para este modelo.", Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            String modelKey = modelPreferenceKey(modelFile);
+            android.content.SharedPreferences prefs =
+                    getSharedPreferences("vtuberdroid_variants", MODE_PRIVATE);
+            Set<String> active = new HashSet<>(prefs.getStringSet(modelKey, Collections.emptySet()));
+
+            ScrollView scroll = new ScrollView(this);
+            LinearLayout choices = new LinearLayout(this);
+            choices.setOrientation(LinearLayout.VERTICAL);
+            choices.setPadding(dp(8), dp(6), dp(8), dp(6));
+            scroll.addView(choices);
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                    .setTitle("Peças do modelo — selecione várias")
+                    .setView(scroll)
+                    .setNegativeButton("Fechar", null)
+                    .create();
+
+            TextView note = new TextView(this);
+            note.setText("As peças ficam ativas juntas. Os IDs mostram os parâmetros alterados. Duas peças com o mesmo ID podem disputar o mesmo controle do modelo.");
+            note.setTextSize(13);
+            note.setPadding(dp(8), dp(4), dp(8), dp(10));
+            choices.addView(note);
+
+            for (File expression : files) {
+                String parent = relativePath(modelFile.getParentFile(), expression.getParentFile());
+                String display = (parent.isEmpty() ? "" : parent + " / ") + expression.getName();
+                String absolute = expression.getAbsolutePath();
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                CheckBox toggle = new CheckBox(this);
+                toggle.setText("Ativo");
+                toggle.setChecked(active.contains(absolute));
+                row.addView(toggle, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                LinearLayout textColumn = new LinearLayout(this);
+                textColumn.setOrientation(LinearLayout.VERTICAL);
+                TextView fileName = new TextView(this);
+                fileName.setText(display);
+                fileName.setSingleLine(true);
+                fileName.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+                fileName.setMarqueeRepeatLimit(-1);
+                fileName.setSelected(true);
+                fileName.setFocusable(true);
+                fileName.setTextSize(14);
+                TextView parameters = new TextView(this);
+                String ids = expressionParameterSummary(expression);
+                parameters.setText(ids.isEmpty() ? "Parâmetros: não identificados" : "Parâmetros: " + ids);
+                parameters.setTextSize(11);
+                parameters.setTextColor(Color.DKGRAY);
+                textColumn.addView(fileName);
+                textColumn.addView(parameters);
+                row.addView(textColumn, new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
+                choices.addView(row, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                toggle.setOnCheckedChangeListener((button, checked) ->
+                        updateModelVariant(modelFile, expression, checked));
+            }
+
+            Button disableAll = button("Desativar todas as peças");
+            disableAll.setOnClickListener(v -> {
+                Set<String> previous = new HashSet<>(prefs.getStringSet(modelKey, Collections.emptySet()));
+                prefs.edit().putStringSet(modelKey, new HashSet<>()).apply();
+                for (String path : previous) sendModelVariantCommand(modelFile, path, false);
+                dialog.dismiss();
+            });
+            choices.addView(disableAll);
+            dialog.show();
+        } catch (Exception error) {
+            new AlertDialog.Builder(this).setTitle("Falha ao carregar peças do modelo")
+                    .setMessage(error.getMessage()).setPositiveButton("OK", null).show();
+        }
+    }
+
+    private String expressionParameterSummary(File expressionFile) {
+        try {
+            StringBuilder source = new StringBuilder();
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(expressionFile))) {
+                String line;
+                while ((line = reader.readLine()) != null) source.append(line);
+            }
+            JSONArray parameters = new JSONObject(source.toString()).optJSONArray("Parameters");
+            if (parameters == null || parameters.length() == 0) return "";
+            ArrayList<String> ids = new ArrayList<>();
+            for (int i = 0; i < parameters.length() && ids.size() < 8; i++) {
+                JSONObject parameter = parameters.optJSONObject(i);
+                if (parameter == null) continue;
+                String id = parameter.optString("Id", "").trim();
+                if (!id.isEmpty() && !ids.contains(id)) ids.add(id);
+            }
+            String result = android.text.TextUtils.join(", ", ids);
+            if (parameters.length() > ids.size()) result += ", …";
+            return result;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private void updateModelVariant(File modelFile, File expression, boolean enabled) {
+        String key = modelPreferenceKey(modelFile);
+        String assetPath = expression.getAbsolutePath();
+        android.content.SharedPreferences prefs =
+                getSharedPreferences("vtuberdroid_variants", MODE_PRIVATE);
+        Set<String> active = new HashSet<>(prefs.getStringSet(key, Collections.emptySet()));
+        if (enabled) active.add(assetPath); else active.remove(assetPath);
+        prefs.edit().putStringSet(key, active).apply();
+
+        String conflict = findVariantParameterConflict(active);
+        if (!conflict.isEmpty()) {
+            Toast.makeText(this, "Parâmetro compartilhado: " + conflict
+                    + ". Essas peças podem se sobrepor.", Toast.LENGTH_LONG).show();
+        }
+        sendModelVariantCommand(modelFile, assetPath, enabled);
+    }
+
+    private String findVariantParameterConflict(Set<String> activePaths) {
+        java.util.HashMap<String, String> ownerById = new java.util.HashMap<>();
+        for (String path : activePaths) {
+            String ids = expressionParameterSummary(new File(path));
+            if (ids.isEmpty()) continue;
+            for (String id : ids.replace(", …", "").split(", ")) {
+                String previous = ownerById.put(id, path);
+                if (previous != null && !previous.equals(path)) return id;
+            }
+        }
+        return "";
+    }
+
+    private void sendModelVariantCommand(File modelFile, String assetPath, boolean enabled) {
+        if (!modelFile.getAbsolutePath().equals(selectedModelPath)) {
+            selectModel(modelFile, modelDisplayName(modelFile));
+        }
+        if (!overlayStarted) {
+            startOverlay();
+            if (!overlayStarted) return;
+        }
+        Intent command = new Intent(this, OverlayService.class);
+        command.setAction(OverlayService.ACTION_VARIANT);
+        command.putExtra(OverlayService.EXTRA_ASSET_PATH, assetPath);
+        command.putExtra(OverlayService.EXTRA_ENABLED, enabled);
+        startServiceCompat(command);
     }
 
     private void addExpressionFile(File file, List<File> out, java.util.Set<String> seen) {
@@ -613,7 +793,7 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "Selecione o arquivo de entrada .model3.json, não um expression/physics JSON isolado.", Toast.LENGTH_LONG).show();
                 return;
             }
-            selectedModelPath = selected.getAbsolutePath();
+            persistSelectedModel(selected);
             status.setText("Modelo selecionado pelo seletor: " + selectedModelPath
                     + "\\nMantenha todos os arquivos referenciados na estrutura relativa original.");
             Toast.makeText(this, "Arquivo model3.json selecionado.", Toast.LENGTH_SHORT).show();
@@ -747,14 +927,28 @@ public final class MainActivity extends Activity {
         Collections.sort(found, Comparator.comparing(this::modelDisplayName,
                 String.CASE_INSENSITIVE_ORDER));
 
+        String savedModelPath = getSharedPreferences("vtuberdroid_app", MODE_PRIVATE)
+                .getString("last_model_path", null);
+        if (savedModelPath != null && !savedModelPath.isEmpty()) {
+            File previous = new File(savedModelPath);
+            if (previous.isFile() && previous.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".model3.json")) {
+                selectedModelPath = previous.getAbsolutePath();
+            } else {
+                selectedModelPath = null;
+            }
+        }
+
         if (found.isEmpty()) {
-            selectedModelPath = null;
             status.setText("Pasta: " + ROOT_PATH + "\nNenhum arquivo .model3.json encontrado.");
+            if (selectedModelPath != null) {
+                status.append("\nÚltimo modelo restaurado: " + new File(selectedModelPath).getName());
+            }
             return;
         }
 
         status.setText("Pasta: " + ROOT_PATH + "\nModelos encontrados: " + found.size()
-                + (found.size() >= MAX_MODELS ? " (limite de segurança)" : ""));
+                + (found.size() >= MAX_MODELS ? " (limite de segurança)" : "")
+                + (selectedModelPath != null ? "\nÚltimo modelo restaurado: " + new File(selectedModelPath).getName() : ""));
         for (File modelFile : found) {
             String displayName = modelDisplayName(modelFile);
             String relative = relativePath(root, modelFile.getParentFile());
