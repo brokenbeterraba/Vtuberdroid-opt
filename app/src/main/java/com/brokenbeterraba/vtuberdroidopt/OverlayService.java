@@ -1091,11 +1091,21 @@ public final class OverlayService extends Service {
                 stopCameraCaptureForGeneration(token);
                 return;
             }
+            // Include high-resolution YUV modes (often 4K) when the camera exposes
+            // them separately from its normal real-time stream sizes.
+            java.util.ArrayList<Size> supportedSizes = new java.util.ArrayList<>(Arrays.asList(sizes));
+            Size[] highResolutionSizes = map.getHighResolutionOutputSizes(
+                    android.graphics.ImageFormat.YUV_420_888);
+            if (highResolutionSizes != null) {
+                for (Size highResolution : highResolutionSizes) {
+                    if (!supportedSizes.contains(highResolution)) supportedSizes.add(highResolution);
+                }
+            }
             final int wantedWidth = AppSettings.cameraWidth(this);
             final int wantedHeight = AppSettings.cameraHeight(this);
             final double targetAspect = (double) wantedWidth / wantedHeight;
             final double targetArea = (double) wantedWidth * wantedHeight;
-            final Size chosen = Collections.min(Arrays.asList(sizes), Comparator.comparingDouble(size -> {
+            final Size chosen = Collections.min(supportedSizes, Comparator.comparingDouble(size -> {
                 double aspectDifference = Math.abs((double) size.getWidth()
                         / Math.max(1, size.getHeight()) - targetAspect);
                 double areaRatio = (double) size.getWidth() * size.getHeight() / targetArea;
