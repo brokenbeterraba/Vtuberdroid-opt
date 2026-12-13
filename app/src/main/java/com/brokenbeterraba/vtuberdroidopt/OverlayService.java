@@ -590,6 +590,11 @@ public final class OverlayService extends Service {
             } else {
                 getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE).edit()
                         .putInt("x", dp(24)).putInt("y", dp(120)).putFloat("scale", 1.0f).apply();
+                if (renderThread == null && cameraThread == null && !micRunning) {
+                    stopForeground(true);
+                    stopSelf();
+                    return START_NOT_STICKY;
+                }
             }
         } else if (ACTION_TOUCH.equals(action)) {
             touchThrough = intent.getBooleanExtra(EXTRA_ENABLED, false);
