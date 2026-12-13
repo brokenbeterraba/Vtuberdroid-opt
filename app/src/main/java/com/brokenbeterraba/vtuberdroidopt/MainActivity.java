@@ -54,9 +54,12 @@ public final class MainActivity extends Activity {
     private boolean overlayStarted;
     private android.content.BroadcastReceiver cameraStatusReceiver;
     private android.content.BroadcastReceiver shutdownReceiver;
+    private int appliedThemeStyle;
 
     @Override
     protected void onCreate(Bundle state) {
+        ThemeHelper.apply(this);
+        appliedThemeStyle = ThemeHelper.resolveStyle(this);
         super.onCreate(state);
         VtuberLog.initialize(this);
         VtuberLog.i("MainActivity", "Application started; Android API="
@@ -78,25 +81,31 @@ public final class MainActivity extends Activity {
         requestStartupPermissions();
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        int desiredTheme = ThemeHelper.resolveStyle(this);
+        if (appliedThemeStyle != 0 && appliedThemeStyle != desiredTheme) recreate();
+    }
+
     private void buildNativeUi() {
         int pad = dp(16);
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(pad, pad, pad, pad);
-        root.setBackgroundColor(Color.rgb(248, 247, 250));
+        root.setBackgroundColor(ThemeHelper.background(this));
         scroll.addView(root);
 
         TextView title = new TextView(this);
         title.setText("VtuberDroid Opt");
         title.setTextSize(24);
-        title.setTextColor(Color.rgb(38, 31, 46));
+        title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Live2D nativo • overlay transparente • baixo consumo");
         subtitle.setTextSize(13);
-        subtitle.setTextColor(Color.DKGRAY);
+        subtitle.setTextColor(ThemeHelper.secondaryText(this));
         root.addView(subtitle);
 
         LinearLayout navigation = new LinearLayout(this);
@@ -127,7 +136,7 @@ public final class MainActivity extends Activity {
 
         cameraSwitch = new Switch(this);
         cameraSwitch.setText("Câmera / FaceTrack — reinicia e verifica a sessão");
-        cameraSwitch.setTextColor(Color.BLACK);
+        cameraSwitch.setTextColor(ThemeHelper.primaryText(this));
         cameraSwitch.setChecked(AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true));
         cameraSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (checked && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -254,7 +263,7 @@ public final class MainActivity extends Activity {
         root.addView(exportLogs);
 
         status = new TextView(this);
-        status.setTextColor(Color.rgb(55, 48, 62));
+        status.setTextColor(ThemeHelper.secondaryText(this));
         status.setTextSize(13);
         status.setPadding(0, dp(10), 0, dp(10));
         root.addView(status);
