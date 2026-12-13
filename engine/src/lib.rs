@@ -655,6 +655,17 @@ impl Engine {
         // instead of being erased by FaceTrack on every rendered frame.
         animator.expressions.tick(delta);
         animator.expressions.apply(runtime);
+        // Keep live head pose, gaze, eyelids and mouth opening authoritative after
+        // expression blending. This prevents an exp3.json from freezing eye tracking
+        // or cancelling microphone lip-sync while still allowing expressions to
+        // animate brows, mouth shape, eye-smile and custom model parameters.
+        for (position, (index, value)) in self.avatar.face_parameter_indices.iter()
+                .zip(values).enumerate() {
+            if position > 7 { break; }
+            if let Some(parameter_index) = index {
+                runtime.set_parameter_by_index(*parameter_index, value);
+            }
+        }
         // Apply model-authored Cubism physics when the model includes physics3.json.
         let physics_step = 1.0 / PHYSICS_FPS.load(Ordering::Relaxed).clamp(10, 60) as f32;
         self.physics_accumulator = (self.physics_accumulator + delta).min(physics_step * 3.0);
