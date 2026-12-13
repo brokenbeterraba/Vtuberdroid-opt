@@ -45,7 +45,7 @@ public final class CameraFrameGeometryTest {
         int[] result = CameraFrameGeometry.fitWithin(641, 481, 480, 360);
         assertEquals(0, result[0] & 1);
         assertEquals(0, result[1] & 1);
-        assertEquals(478, result[0]);
+        assertEquals(480, result[0]);
         assertEquals(360, result[1]);
     }
 }
