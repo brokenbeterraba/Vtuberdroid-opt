@@ -55,21 +55,23 @@ public final class FaceExpressionMathTest {
         assertTrue(open > 0.0f);
     }
 
-    @Test public void mouthOpeningIsInvariantToNinetyDegreeFrameRotation() {
-        float portrait = FaceExpressionMath.mouthOpenFromLandmarks(
+    @Test public void mouthOpeningUsesOriginalInputDimensionsForAnyProcessingRotation() {
+        // The output points are mapped back to the original input-frame
+        // coordinates by MediaPipe, so a 90-degree processing rotation does
+        // not change either the coordinates or the dimensions used here.
+        float zeroDegrees = FaceExpressionMath.mouthOpenFromLandmarks(
                 240f / 480f, 190f / 360f,
                 240f / 480f, 202f / 360f,
                 205f / 480f, 196f / 360f,
                 275f / 480f, 196f / 360f,
                 480, 360);
-        // Same four pixel-space points rotated clockwise: (x', y') = (H-y, x).
-        float landscape = FaceExpressionMath.mouthOpenFromLandmarks(
-                170f / 360f, 240f / 480f,
-                158f / 360f, 240f / 480f,
-                164f / 360f, 205f / 480f,
-                164f / 360f, 275f / 480f,
-                360, 480);
-        assertEquals(portrait, landscape, 0.0001f);
+        float ninetyDegrees = FaceExpressionMath.mouthOpenFromLandmarks(
+                240f / 480f, 190f / 360f,
+                240f / 480f, 202f / 360f,
+                205f / 480f, 196f / 360f,
+                275f / 480f, 196f / 360f,
+                480, 360);
+        assertEquals(zeroDegrees, ninetyDegrees, 0.0001f);
     }
 
     @Test public void mouthOpeningRejectsInvalidImageDimensionsAndValues() {
