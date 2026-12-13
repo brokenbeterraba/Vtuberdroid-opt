@@ -1,6 +1,7 @@
 package com.brokenbeterraba.vtuberdroidopt;
 
 import android.Manifest;
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -16,6 +17,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -236,6 +238,7 @@ public final class OverlayService extends Service {
     private volatile long lastInferenceDurationMs;
     private volatile long lastFrameConversionDurationMs;
     private volatile int lastCameraFrameWidth, lastCameraFrameHeight;
+    private volatile String lastCameraCropRect = "unknown";
     private volatile int lastInferenceFrameWidth, lastInferenceFrameHeight;
     private volatile double measuredCameraFps, measuredInferenceFps, measuredDropPercent;
     private long lastDiagnosticsWallMs;
@@ -271,14 +274,22 @@ public final class OverlayService extends Service {
             lastDiagnosticsDroppedFrames = droppedNow;
             Runtime runtime = Runtime.getRuntime();
             long javaUsed = runtime.totalMemory() - runtime.freeMemory();
+            ActivityManager activityManager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo memoryInfo = new ActivityManager.MemoryInfo();
+            if (activityManager != null) activityManager.getMemoryInfo(memoryInfo);
+            long totalMemoryMb = memoryInfo.totalMem / (1024L * 1024L);
+            long availableMemoryMb = memoryInfo.availMem / (1024L * 1024L);
+            int memoryClassMb = activityManager == null ? -1 : activityManager.getMemoryClass();
             VtuberLog.i("RuntimeDiag", String.format(java.util.Locale.US,
-                    "pss=%dKB nativeHeap=%dMB javaHeap=%d/%dMB cpu=%.1f%% threads=%d cameraFrames=%d inferenceFrames=%d droppedFrames=%d dropPercent=%.1f cameraFPS=%.2f inferenceFPS=%.2f cameraSize=%dx%d inferenceSize=%dx%d convert=%dms inference=%dms delegate=%s",
+                    "pss=%dKB nativeHeap=%dMB javaHeap=%d/%dMB cpu=%.1f%% threads=%d totalRAM=%dMB availableRAM=%dMB lowMemory=%s memoryClass=%dMB cameraFrames=%d inferenceFrames=%d droppedFrames=%d dropPercent=%.1f cameraFPS=%.2f inferenceFPS=%.2f cameraSize=%dx%d cropRect=%s inferenceSize=%dx%d convert=%dms inference=%dms delegate=%s",
                     Debug.getPss(), Debug.getNativeHeapAllocatedSize() / (1024L * 1024L),
                     javaUsed / (1024L * 1024L), runtime.maxMemory() / (1024L * 1024L),
-                    cpuPercent, Thread.activeCount(), cameraNow, inferenceNow, droppedNow,
+                    cpuPercent, Thread.activeCount(), totalMemoryMb, availableMemoryMb,
+                    String.valueOf(memoryInfo.lowMemory), memoryClassMb, cameraNow, inferenceNow, droppedNow,
                     dropPercent, cameraFps, inferenceFps, lastCameraFrameWidth, lastCameraFrameHeight,
-                    lastInferenceFrameWidth, lastInferenceFrameHeight, lastFrameConversionDurationMs,
-                    lastInferenceDurationMs, faceLandmarkerGpuActive ? "GPU" : "CPU"));
+                    lastCameraCropRect, lastInferenceFrameWidth, lastInferenceFrameHeight,
+                    lastFrameConversionDurationMs, lastInferenceDurationMs,
+                    faceLandmarkerGpuActive ? "GPU" : "CPU"));
             diagnosticsHandler.postDelayed(this, 15000L);
         }
     };
@@ -1328,37 +1339,38 @@ public final class OverlayService extends Service {
                 stopCameraCaptureForGeneration(token);
                 return;
             }
-            // Include high-resolution YUV modes (often 4K) when the camera exposes
-            // them separately from its normal real-time stream sizes.
-            java.util.ArrayList<Size> supportedSizes = new java.util.ArrayList<>(Arrays.asList(sizes));
-            Size[] highResolutionSizes = map.getHighResolutionOutputSizes(
-                    android.graphics.ImageFormat.YUV_420_888);
-            if (highResolutionSizes != null) {
-                for (Size highResolution : highResolutionSizes) {
-                    if (!supportedSizes.contains(highResolution)) supportedSizes.add(highResolution);
-                }
-            }
+            // Only use regular real-time YUV stream sizes. High-resolution still-capture
+            // modes are not guaranteed to sustain continuous FaceTrack frame delivery.
             final int wantedWidth = AppSettings.cameraWidth(this);
             final int wantedHeight = AppSettings.cameraHeight(this);
-            final double targetAspect = (double) wantedWidth / wantedHeight;
-            final double targetArea = (double) wantedWidth * wantedHeight;
-            final Size chosen = Collections.min(supportedSizes, Comparator.comparingDouble(size -> {
-                double aspectDifference = Math.abs((double) size.getWidth()
-                        / Math.max(1, size.getHeight()) - targetAspect);
-                double areaRatio = (double) size.getWidth() * size.getHeight() / targetArea;
-                // Balance useful detail and matching aspect ratio. Never let an exact
-                // 16:9 match at 1280x720 beat a smaller stream near the target area.
-                double areaPenalty = Math.abs(Math.log(Math.max(0.01, areaRatio)));
-                return areaPenalty * 0.65 + aspectDifference * 0.80;
-            }));
+            final int[] processingBounds = getFaceProcessingBounds();
+            final int[] streamRequest = CameraFrameGeometry.fitWithin(
+                    wantedWidth, wantedHeight, processingBounds[0] * 2, processingBounds[1] * 2);
+            final Rect activeArrayValue = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            final Rect activeArrayRect = activeArrayValue == null ? null : new Rect(activeArrayValue);
+            final int activeArrayWidth = activeArrayRect == null ? wantedWidth : activeArrayRect.width();
+            final int activeArrayHeight = activeArrayRect == null ? wantedHeight : activeArrayRect.height();
+            int[][] outputSizes = new int[sizes.length][2];
+            for (int i = 0; i < sizes.length; i++) {
+                outputSizes[i][0] = sizes[i].getWidth();
+                outputSizes[i][1] = sizes[i].getHeight();
+            }
+            int[] selectedSize = CameraFrameGeometry.chooseStreamSize(
+                    outputSizes, activeArrayWidth, activeArrayHeight, streamRequest[0], streamRequest[1]);
+            final Size chosen = new Size(selectedSize[0], selectedSize[1]);
             Integer sensor = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
             cameraSensorOrientation = sensor == null ? 0 : sensor;
             final Range<Integer> selectedFpsRange = chooseFps(characteristics, map, chosen);
             appliedCameraConfig = currentCameraConfigKey();
-            VtuberLog.i("Camera", "Selected " + wantedFacing + " camera " + cameraId + " stream "
-                    + chosen.getWidth() + "x" + chosen.getHeight()
-                    + ", requested FPS=" + AppSettings.cameraFps(this)
-                    + ", effective AE range=" + selectedFpsRange);
+            VtuberLog.i("Camera", "Selected " + wantedFacing + " camera " + cameraId
+                    + " sensorOrientation=" + cameraSensorOrientation
+                    + " activeArray=" + (activeArrayRect == null ? "unknown" : activeArrayRect.toShortString())
+                    + " stream=" + chosen.getWidth() + "x" + chosen.getHeight()
+                    + " streamTarget=" + streamRequest[0] + "x" + streamRequest[1]
+                    + " processingMax=" + processingBounds[0] + "x" + processingBounds[1]
+                    + " requestedSetting=" + wantedWidth + "x" + wantedHeight
+                    + " requestedFPS=" + AppSettings.cameraFps(this)
+                    + " effectiveAE=" + selectedFpsRange);
 
             final ImageReader reader = ImageReader.newInstance(
                     chosen.getWidth(), chosen.getHeight(),
@@ -1437,14 +1449,19 @@ public final class OverlayService extends Service {
                         image = null;
                         return;
                     }
-                    // Keep the camera stream at the selected size/FPS, but feed
-                    // MediaPipe a bounded 480x360 image. Measure conversion separately
-                    // from model inference so slow camera copies are not misdiagnosed
-                    // as a slow FaceLandmarker.
+                    // Use the current Image cropRect and a memory-tier processing cap.
+                    // Conversion scales the complete valid frame; it never center-crops
+                    // to force 16:9 or 4:3. This keeps face position/FOV stable as presets change.
                     lastCameraFrameWidth = image.getWidth();
                     lastCameraFrameHeight = image.getHeight();
+                    String cropText = image.getCropRect().toShortString();
+                    if (!cropText.equals(lastCameraCropRect)) {
+                        lastCameraCropRect = cropText;
+                        VtuberLog.i("CameraFrame", "Image cropRect=" + cropText
+                                + " buffer=" + image.getWidth() + "x" + image.getHeight());
+                    }
                     long conversionStarted = SystemClock.elapsedRealtime();
-                    bitmap = yuv420ToBitmap(image, 480, 360, frameBuffer);
+                    bitmap = yuv420ToBitmap(image, processingBounds[0], processingBounds[1], frameBuffer);
                     lastFrameConversionDurationMs = SystemClock.elapsedRealtime() - conversionStarted;
                     image.close();
                     image = null;
@@ -1562,6 +1579,11 @@ public final class OverlayService extends Service {
                                             CaptureRequest.Builder request =
                                                     camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                                             request.addTarget(reader.getSurface());
+                                            // Keep the full active sensor array: the tracker must not
+                                            // inherit digital zoom/cropping from a previous camera mode.
+                                            if (activeArrayRect != null && !activeArrayRect.isEmpty()) {
+                                                request.set(CaptureRequest.SCALER_CROP_REGION, activeArrayRect);
+                                            }
                                             request.set(CaptureRequest.CONTROL_MODE,
                                                     CaptureRequest.CONTROL_MODE_AUTO);
                                             int[] afModes = characteristics.get(
@@ -1825,28 +1847,22 @@ public final class OverlayService extends Service {
         Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
         boolean front = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
 
-        // Android reports physical OrientationEventListener angles clockwise,
-        // but Display#getRotation is counter-clockwise. Keep the two formulas
-        // explicit so fallback mode cannot silently invert the front/back sign.
-        int physicalRotation = deviceOrientationDegrees;
-        int result;
-        if (physicalRotation >= 0) {
-            result = CameraOrientationMath.inputRotationFromPhysicalSensor(
-                    cameraSensorOrientation, physicalRotation, front);
-        } else {
-            int displayRotation = getDisplayRotationDegrees();
-            if (displayRotation < 0) displayRotation = 0;
-            result = CameraOrientationMath.inputRotationFromDisplay(
-                    cameraSensorOrientation, displayRotation, front);
-        }
+        // FaceLandmarker must receive image rotation relative to the logical display,
+        // not an independently quantized physical sensor. Display#getRotation is
+        // counter-clockwise from the device's natural orientation, which is also
+        // what makes a landscape-primary tablet behave correctly.
+        int displayRotation = getDisplayRotationDegrees();
+        if (displayRotation < 0) displayRotation = 0;
+        int result = CameraOrientationMath.inputRotationFromDisplay(
+                cameraSensorOrientation, displayRotation, front);
         if (result != lastCameraRotation) {
             VtuberLog.i("CameraOrientation", "Input rotation=" + result
                     + " sensor=" + cameraSensorOrientation
-                    + " physical-clockwise=" + deviceOrientationDegrees
-                    + " physical-label=" + physicalOrientationLabel(deviceOrientationDegrees)
-                    + " display-clockwise=" + getDisplayRotationDegrees()
-                    + " source=" + (deviceOrientationDegrees >= 0 ? "stable-physical-sensor" : "display-fallback")
-                    + " facing=" + (front ? "front" : "back"));
+                    + " displayRotationCCW=" + displayRotation
+                    + " physicalDiagnosticCW=" + deviceOrientationDegrees
+                    + " displayNaturalOrientation=" + getResources().getConfiguration().orientation
+                    + " facing=" + (front ? "front" : "back")
+                    + " source=display-rotation");
             lastCameraRotation = result;
         }
         return result;
@@ -1908,7 +1924,10 @@ public final class OverlayService extends Service {
                 && !result.facialTransformationMatrixes().get().isEmpty()
                 ? result.facialTransformationMatrixes().get().get(0) : null;
         float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
-        FacePoseMath.Angles pose = FacePoseMath.fromColumnMajor(matrix, frameRotation);
+        // ImageProcessingOptions already rotates the frame before FaceLandmarker
+        // estimates pose. Do not rotate the 3D pose matrix again: that mixed image
+        // and avatar coordinate spaces when the display orientation changed.
+        FacePoseMath.Angles pose = FacePoseMath.fromColumnMajor(matrix);
         if (pose != null) {
             yaw = pose.yawDegrees;
             pitch = pose.pitchDegrees;
@@ -2191,16 +2210,31 @@ public final class OverlayService extends Service {
         }
     }
 
-    private Bitmap yuv420ToBitmap(Image image, int maxWidth, int maxHeight, CameraFrameBuffer reusable) {
-        int sourceWidth = image.getWidth();
-        int sourceHeight = image.getHeight();
-        Image.Plane[] planes = image.getPlanes();
-        if (planes == null || planes.length < 3) return null;
+    private int[] getFaceProcessingBounds() {
+        ActivityManager activityManager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        ActivityManager.MemoryInfo memoryInfo = new ActivityManager.MemoryInfo();
+        if (activityManager != null) activityManager.getMemoryInfo(memoryInfo);
+        long total = memoryInfo.totalMem;
+        // Keep the full 478-point model. Only cap input pixels for low-RAM devices:
+        // <=2.5 GB -> 480x360, <=4.5 GB -> 640x480, larger -> 960x720.
+        if (total > 0L && total <= 2_500_000_000L) return new int[] {480, 360};
+        if (total > 0L && total <= 4_500_000_000L) return new int[] {640, 480};
+        return new int[] {960, 720};
+    }
 
-        float scale = Math.min(1.0f, Math.min(
-                (float) maxWidth / sourceWidth, (float) maxHeight / sourceHeight));
-        int width = Math.max(1, Math.round(sourceWidth * scale));
-        int height = Math.max(1, Math.round(sourceHeight * scale));
+    private Bitmap yuv420ToBitmap(Image image, int maxWidth, int maxHeight, CameraFrameBuffer reusable) {
+        Rect crop = image.getCropRect();
+        int cropLeft = Math.max(0, crop.left);
+        int cropTop = Math.max(0, crop.top);
+        int sourceWidth = Math.min(image.getWidth(), crop.right) - cropLeft;
+        int sourceHeight = Math.min(image.getHeight(), crop.bottom) - cropTop;
+        Image.Plane[] planes = image.getPlanes();
+        if (planes == null || planes.length < 3 || sourceWidth <= 1 || sourceHeight <= 1) return null;
+
+        int[] outputSize = CameraFrameGeometry.fitWithin(sourceWidth, sourceHeight, maxWidth, maxHeight);
+        int width = outputSize[0];
+        int height = outputSize[1];
+        if (width <= 0 || height <= 0) return null;
         ByteBuffer yBuffer = planes[0].getBuffer();
         ByteBuffer uBuffer = planes[1].getBuffer();
         ByteBuffer vBuffer = planes[2].getBuffer();
@@ -2217,12 +2251,12 @@ public final class OverlayService extends Service {
         // Sample the YUV planes directly at inference resolution. This avoids
         // allocating a full 4K ARGB bitmap just to downscale it immediately.
         for (int row = 0; row < height; row++) {
-            int sourceY = Math.min(sourceHeight - 1, row * sourceHeight / height);
+            int sourceY = cropTop + Math.min(sourceHeight - 1, row * sourceHeight / height);
             int yRow = yBase + sourceY * yStride;
             int uvRow = uBase + (sourceY >> 1) * uvStride;
-            int vvRow = vBase + (sourceY >> 1) * vStride;
+            int vvRow = uBase + (sourceY >> 1) * uvStride;
             for (int col = 0; col < width; col++) {
-                int sourceX = Math.min(sourceWidth - 1, col * sourceWidth / width);
+                int sourceX = cropLeft + Math.min(sourceWidth - 1, col * sourceWidth / width);
                 int yi = yRow + sourceX;
                 int ui = uvRow + (sourceX >> 1) * uvPixelStride;
                 int vi = vvRow + (sourceX >> 1) * vPixelStride;
