@@ -1883,7 +1883,10 @@ public final class OverlayService extends Service {
                         poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
                     }
                 }
-                String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
+                List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
+        FaceTrackDiagnostics.publishFace(landmarks, blend, frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight, yaw, pitch, roll);
+
+        String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
                 if ("lost".equals(profile)
                         && AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, false)
                         && faceBaselineReady && faceLostAtMs > 0L
@@ -1980,8 +1983,6 @@ public final class OverlayService extends Service {
         float squintRight = expressionScore(blend, "eyeSquintRight");
         float blinkLeftAdjusted = blinkLeft;
         float blinkRightAdjusted = blinkRight;
-        List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
-        FaceTrackDiagnostics.publishFace(landmarks, blend, frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight, yaw, pitch, roll);
         float leftEyeVisibility = eyeVisibility(landmarks, 362, 385, 387, 263, 373, 380);
         float rightEyeVisibility = eyeVisibility(landmarks, 33, 160, 158, 133, 153, 144);
         if (AppSettings.bool(this, AppSettings.EYE_GEOMETRY_CORRECTION, true)) {
