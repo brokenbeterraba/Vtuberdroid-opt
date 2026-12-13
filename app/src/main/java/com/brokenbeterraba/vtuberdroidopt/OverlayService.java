@@ -1450,6 +1450,8 @@ public final class OverlayService extends Service {
                                     // tracking state. Recreate the VIDEO task on its owner thread.
                                     faceLandmarker = createFaceLandmarkerWithFallback(gpuFaceOptions, cpuFaceOptions);
                                     faceBaselineReady = false;
+                                    faceTrackingLost = false;
+                                    faceLostAtMs = 0L;
                                     poseCalibrationFrames = 0;
                                     poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
                                     neutralBlendshapeBaseline.clear();
@@ -1481,6 +1483,26 @@ public final class OverlayService extends Service {
                             handleFaceResults(result, token, frameRotation);
                         } catch (Throwable error) {
                             VtuberLog.e("FaceTrack", "MediaPipe inference failed", error);
+                            // Some GPU drivers allow task creation but fail on the
+                            // first real inference. Disable that delegate and retry
+                            // subsequent frames on CPU rather than losing tracking.
+                            if (faceLandmarkerGpuActive) {
+                                FaceLandmarker failedDetector = faceLandmarker;
+                                faceLandmarker = null;
+                                faceLandmarkerGpuActive = false;
+                                faceLandmarkerGpuUnavailable = true;
+                                if (failedDetector != null) {
+                                    try { failedDetector.close(); } catch (Throwable ignored) { }
+                                }
+                                try {
+                                    faceLandmarker = FaceLandmarker.createFromOptions(this, cpuFaceOptions);
+                                    VtuberLog.w("FaceTrack", "GPU inference failed; CPU fallback initialized");
+                                } catch (Throwable fallbackError) {
+                                    faceLandmarkerInitError = fallbackError.getClass().getSimpleName()
+                                            + (fallbackError.getMessage() == null ? "" : ": " + fallbackError.getMessage());
+                                    VtuberLog.e("FaceTrack", "CPU fallback after GPU inference failure also failed", fallbackError);
+                                }
+                            }
                         } finally {
                             if (mpImage != null) {
                                 try { mpImage.close(); } catch (Throwable ignored) { }
@@ -2038,16 +2060,19 @@ public final class OverlayService extends Service {
         if (now - lastFaceDiagnosticsTimestamp >= 1500L) {
             lastFaceDiagnosticsTimestamp = now;
             VtuberLog.i("FaceTrack", String.format(java.util.Locale.US,
-                    "pose=(%.1f,%.1f,%.1f) matrix=[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d gaze=(%.2f,%.2f) eyeVisibility=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
+                    "pose=(%.1f,%.1f,%.1f) matrix3x3=[%.3f,%.3f,%.3f;%.3f,%.3f,%.3f;%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d delegate=%s gaze=(%.2f,%.2f) eyeVisibility=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
                     yaw, pitch, roll,
                     matrix != null && matrix.length >= 16 ? matrix[0] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[4] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[8] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[1] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[5] : 0.0f,
-                    matrix != null && matrix.length >= 16 ? matrix[8] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[9] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[2] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[6] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[10] : 0.0f,
                     lastInferenceRotation, deviceOrientationDegrees, getDisplayRotationDegrees(),
-                    gazeX, gazeY, leftEyeVisibility, rightEyeVisibility,
+                    faceLandmarkerGpuActive ? "GPU" : "CPU", gazeX, gazeY, leftEyeVisibility, rightEyeVisibility,
                     blinkLeft, blinkRight, blinkLeftAdjusted, blinkRightAdjusted,
                     mouthOpen, smile, frown, mouthPress, noseSneer, browLeft, browRight,
                     squintLeft, squintRight, expressionBaselineReady ? "ready" : "calibrating"));
