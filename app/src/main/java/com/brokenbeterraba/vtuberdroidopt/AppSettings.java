@@ -41,6 +41,8 @@ public final class AppSettings {
     public static final String FACE_TRACKING_CONFIDENCE = "face_tracking_confidence";
 
     public static final String APP_LANGUAGE = "app_language";
+    public static final String TRACKING_PROFILE = "tracking_profile";
+    public static final String MAX_EYE_OPEN = "max_eye_open";
     private static boolean configLoaded;
     private static boolean writingConfig;
     private static SharedPreferences.OnSharedPreferenceChangeListener configListener;
@@ -178,6 +180,33 @@ public final class AppSettings {
                     .apply();
         }
     }
+    /** Applies a complete camera/render preset while preserving unrelated user settings. */
+    public static void applyTrackingProfile(Context context, String profile, String detectedMaxSize) {
+        SharedPreferences preferences = prefs(context);
+        String selected = profile == null ? "performance" : profile;
+        String maxSize = detectedMaxSize;
+        if (maxSize == null || maxSize.trim().isEmpty()) maxSize = "1920x1080";
+        SharedPreferences.Editor editor = preferences.edit()
+                .putString(TRACKING_PROFILE, selected);
+        if ("battery".equals(selected)) {
+            editor.putString(CAMERA_SIZE, "320x240")
+                    .putString(CAMERA_FPS, "15")
+                    .putString(RENDER_FPS, "15")
+                    .putString(PHYSICS_FPS, "15");
+        } else if ("quality".equals(selected)) {
+            editor.putString(CAMERA_SIZE, maxSize)
+                    .putString(CAMERA_FPS, "60")
+                    .putString(RENDER_FPS, "60")
+                    .putString(PHYSICS_FPS, "60");
+        } else {
+            editor.putString(CAMERA_SIZE, "640x480")
+                    .putString(CAMERA_FPS, "60")
+                    .putString(RENDER_FPS, "60")
+                    .putString(PHYSICS_FPS, "30");
+        }
+        editor.apply();
+    }
+
     public static SharedPreferences prefs(Context c) {
         initializeConfig(c);
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -221,6 +250,10 @@ public final class AppSettings {
     public static float smoothing(Context c) { return integer(c, SMOOTHING, 40) / 100.0f; }
     public static boolean linkBlinkWhenTurned(Context c) {
         return bool(c, LINK_BLINK_WHEN_TURNED, true);
+    }
+    /** 0 disables the cap; otherwise eye openness is capped to this percentage. */
+    public static int maxEyeOpen(Context c) {
+        return Math.max(0, Math.min(100, integer(c, MAX_EYE_OPEN, 0)));
     }
     public static float blinkLinkAngle(Context c) {
         return integer(c, BLINK_LINK_ANGLE, 28);
