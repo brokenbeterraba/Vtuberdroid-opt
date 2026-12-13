@@ -9,6 +9,7 @@ void vtuber_engine_run(ANativeWindow* window, const char* model_path,
 void vtuber_engine_stop();
 void vtuber_engine_resize(std::uint32_t width, std::uint32_t height);
 void vtuber_engine_set_lip_sync(float level);
+void vtuber_engine_set_lip_sync_active(bool active);
 void vtuber_engine_play_expression(const char* path);
 void vtuber_engine_play_motion(const char* path);
 void vtuber_engine_stop_expressions();
@@ -114,6 +115,12 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetLipSync(
     JNIEnv* /* env */, jobject /* thiz */, jfloat level) {
     vtuber_engine_set_lip_sync(level);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetLipSyncActive(
+    JNIEnv* /* env */, jobject /* thiz */, jboolean active) {
+    vtuber_engine_set_lip_sync_active(active == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT void JNICALL
