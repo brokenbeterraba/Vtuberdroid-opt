@@ -17,7 +17,7 @@ public final class CameraResolutionDetector {
     private CameraResolutionDetector() { }
 
     /**
-     * Returns the largest conventional video stream up to 1920x1080.
+     * Returns the largest conventional real-time YUV video stream exposed by the camera.
      * Returns null when the camera metadata or supported YUV stream cannot be read.
      */
     public static Size detect(Context context) {
@@ -48,14 +48,15 @@ public final class CameraResolutionDetector {
                 long area = (long) size.getWidth() * size.getHeight();
                 double ratio = (double) Math.max(size.getWidth(), size.getHeight())
                         / Math.max(1, Math.min(size.getWidth(), size.getHeight()));
-                if (area <= 1920L * 1080L && ratio >= 1.25 && ratio <= 2.0) {
+                if (ratio >= 1.25 && ratio <= 2.0) {
                     candidates.add(size);
                 }
             }
             if (candidates.isEmpty()) {
                 for (Size size : outputs) {
-                    if (size != null && (long) size.getWidth() * size.getHeight()
-                            <= 1920L * 1080L) candidates.add(size);
+                    if (size != null && size.getWidth() > 0 && size.getHeight() > 0) {
+                        candidates.add(size);
+                    }
                 }
             }
             if (candidates.isEmpty()) return null;
