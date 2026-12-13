@@ -334,7 +334,8 @@ public final class OverlayService extends Service {
     private boolean expressionBaselineReady;
     private int cameraSensorOrientation;
     private int lastCameraRotation;
-    // FaceLandmarker VIDEO tracking must be reset when the input orientation changes.
+    // Diagnostic only: ImageProcessingOptions applies the per-frame rotation.
+    // The temporal VIDEO tracker and calibration must survive device rotation.
     private int lastInferenceRotation = -1;
 
     private static final int EXPRESSION_NEUTRAL_FRAMES = 18;
@@ -1466,29 +1467,13 @@ public final class OverlayService extends Service {
                         try {
                             if (!isCameraGenerationCurrent(token, ownerThread, reader)) return;
                             if (lastInferenceRotation != frameRotation) {
-                                if (lastInferenceRotation >= 0) {
-                                    FaceLandmarker previousDetector = faceLandmarker;
-                                    faceLandmarker = null;
-                                    if (previousDetector != null) previousDetector.close();
-                                    // A 90-degree input change invalidates MediaPipe's temporal
-                                    // tracking state. Recreate the VIDEO task on its owner thread.
-                                    faceLandmarker = createFaceLandmarkerWithFallback(gpuFaceOptions, cpuFaceOptions);
-                                    faceBaselineReady = false;
-                                    faceTrackingLost = false;
-                                    faceLostAtMs = 0L;
-                                    poseCalibrationFrames = 0;
-                                    poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
-                                    neutralBlendshapeBaseline.clear();
-                                    neutralCalibrationFrames = 0;
-                                    neutralCalibrationAttempts = 0;
-                                    expressionBaselineReady = false;
-                                    lastFaceTimestamp = 0L;
-                                    lastFaceResultTimestamp = 0L;
-                                    VtuberLog.i("CameraOrientation", "FaceLandmarker temporal state reset for input rotation=" + frameRotation);
-                                }
+                                VtuberLog.i("CameraOrientation", "Frame rotation changed "
+                                        + lastInferenceRotation + " -> " + frameRotation
+                                        + " degrees; keeping the same FaceLandmarker VIDEO task "
+                                        + "and neutral calibration because rotation is per-frame metadata");
                                 lastInferenceRotation = frameRotation;
                             }
-                            FaceLandmarker detector = faceLandmarker;
+FaceLandmarker detector = faceLandmarker;
                             if (detector == null) return;
                             lastInferenceFrameWidth = frameBitmap.getWidth();
                             lastInferenceFrameHeight = frameBitmap.getHeight();
@@ -1758,8 +1743,8 @@ public final class OverlayService extends Service {
                 + physicalOrientationLabel(candidate) + "; display="
                 + getDisplayRotationDegrees() + " degrees");
         if (previous >= 0 && previous != candidate) {
-            requestOrientationCameraRestart("Orientação física mudou de " + previous
-                    + "° para " + candidate + "° (" + physicalOrientationLabel(candidate) + ")");
+            VtuberLog.i("CameraOrientation", "Physical orientation changed without restarting "
+                    + "Camera2; subsequent frames will carry the updated rotation metadata");
         }
     }
 
@@ -1797,8 +1782,8 @@ public final class OverlayService extends Service {
                 + current + " degrees; source=" + source + "; physical="
                 + deviceOrientationDegrees + " degrees");
         if (previous >= 0) {
-            requestOrientationCameraRestart("Rotação da tela mudou de " + previous
-                    + "° para " + current + "°");
+            VtuberLog.i("CameraOrientation", "Display rotation changed without restarting "
+                    + "Camera2; subsequent frames will carry the updated rotation metadata");
         }
     }
 
@@ -2041,7 +2026,24 @@ public final class OverlayService extends Service {
 
         float jaw = expressionScore(blend, "jawOpen");
         float funnel = expressionScore(blend, "mouthFunnel");
-        float mouthOpen = clamp(Math.max(jaw, funnel * 0.60f) * mouthGain, 0.0f, 1.0f);
+        int orientedWidth = lastInferenceFrameWidth;
+        int orientedHeight = lastInferenceFrameHeight;
+        if (frameRotation == 90 || frameRotation == 270) {
+            int swap = orientedWidth;
+            orientedWidth = orientedHeight;
+            orientedHeight = swap;
+        }
+        float mouthLandmarkOpen = landmarks.size() > 291
+                ? FaceExpressionMath.mouthOpenFromLandmarks(
+                        landmarks.get(13).x(), landmarks.get(13).y(),
+                        landmarks.get(14).x(), landmarks.get(14).y(),
+                        landmarks.get(61).x(), landmarks.get(61).y(),
+                        landmarks.get(291).x(), landmarks.get(291).y(),
+                        orientedWidth, orientedHeight)
+                : 0.0f;
+        float blendshapeMouthOpen = Math.max(jaw, funnel * 0.60f);
+        float mouthOpen = clamp(Math.max(blendshapeMouthOpen, mouthLandmarkOpen)
+                * mouthGain, 0.0f, 1.0f);
         float smileLeft = expressionScore(blend, "mouthSmileLeft");
         float smileRight = expressionScore(blend, "mouthSmileRight");
         // A max/mean blend keeps a slightly occluded cheek from suppressing a smile.
@@ -2086,7 +2088,7 @@ public final class OverlayService extends Service {
         if (now - lastFaceDiagnosticsTimestamp >= 1500L) {
             lastFaceDiagnosticsTimestamp = now;
             VtuberLog.i("FaceTrack", String.format(java.util.Locale.US,
-                    "pose=(%.1f,%.1f,%.1f) matrix3x3=[%.3f,%.3f,%.3f;%.3f,%.3f,%.3f;%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d delegate=%s gaze=(%.2f,%.2f) eyeVisibility=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
+                    "pose=(%.1f,%.1f,%.1f) matrix3x3=[%.3f,%.3f,%.3f;%.3f,%.3f,%.3f;%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d delegate=%s gaze=(%.2f,%.2f) eyeVisibility=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f mouthGeom=%.2f blendshapes=%s smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
                     yaw, pitch, roll,
                     matrix != null && matrix.length >= 16 ? matrix[0] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[4] : 0.0f,
@@ -2100,7 +2102,8 @@ public final class OverlayService extends Service {
                     lastInferenceRotation, deviceOrientationDegrees, getDisplayRotationDegrees(),
                     faceLandmarkerGpuActive ? "GPU" : "CPU", gazeX, gazeY, leftEyeVisibility, rightEyeVisibility,
                     blinkLeft, blinkRight, blinkLeftAdjusted, blinkRightAdjusted,
-                    mouthOpen, smile, frown, mouthPress, noseSneer, browLeft, browRight,
+                    jaw, mouthLandmarkOpen, hasBlendshapes ? "yes" : "no",
+                    smile, frown, mouthPress, noseSneer, browLeft, browRight,
                     squintLeft, squintRight, expressionBaselineReady ? "ready" : "calibrating"));
         }
     }
