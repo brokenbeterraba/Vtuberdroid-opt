@@ -987,6 +987,12 @@ public final class OverlayService extends Service {
             editor.putInt("portrait_x", portraitX).putInt("portrait_y", portraitY)
                     .putBoolean("portrait_saved", true);
         }
+        // Keep both orientations in storage; this also makes "reset position"
+        // persist the inactive orientation instead of only the currently visible one.
+        editor.putInt("portrait_x", portraitX).putInt("portrait_y", portraitY)
+                .putBoolean("portrait_saved", portraitPositionSaved)
+                .putInt("landscape_x", landscapeX).putInt("landscape_y", landscapeY)
+                .putBoolean("landscape_saved", landscapePositionSaved);
         editor.apply();
     }
 
