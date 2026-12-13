@@ -34,6 +34,12 @@ public final class VtuberLog {
     private static String sessionName;
     private static boolean handlerInstalled;
 
+    private static boolean loggingEnabled() {
+        try { return appContext == null || appContext.getSharedPreferences("vtuberdroid_advanced", Context.MODE_PRIVATE)
+                .getBoolean("logs_enabled", true); }
+        catch (Throwable ignored) { return true; }
+    }
+
     private VtuberLog() { }
 
     public static void initialize(Context context) {
@@ -111,6 +117,7 @@ public final class VtuberLog {
     }
 
     private static void write(String level, String source, String message, Throwable error) {
+        if (!loggingEnabled()) return;
         synchronized (LOCK) {
             writeLocked(level, source, message);
             if (error != null) {
@@ -176,6 +183,7 @@ public final class VtuberLog {
      * UncaughtExceptionHandler cannot intercept.
      */
     public static void captureLogcat(String reason) {
+        if (!loggingEnabled()) return;
         synchronized (LOCK) {
             if (logDirectory == null) return;
         }
