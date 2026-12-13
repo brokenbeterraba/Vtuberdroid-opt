@@ -1883,10 +1883,7 @@ public final class OverlayService extends Service {
                         poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
                     }
                 }
-                List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
-        FaceTrackDiagnostics.publishFace(landmarks, blend, frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight, yaw, pitch, roll);
-
-        String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
+                String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
                 if ("lost".equals(profile)
                         && AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, false)
                         && faceBaselineReady && faceLostAtMs > 0L
@@ -1933,6 +1930,9 @@ public final class OverlayService extends Service {
         } else if (matrix != null) {
             VtuberLog.w("FaceTrack", "Rejected invalid facial transformation matrix; keeping neutral pose");
         }
+
+        List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
+        FaceTrackDiagnostics.publishFace(landmarks, blend, frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight, yaw, pitch, roll);
 
         String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
         long interval = "2".equals(profile) ? 2000L : "5".equals(profile) ? 5000L
