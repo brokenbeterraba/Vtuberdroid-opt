@@ -254,6 +254,18 @@ public final class MainActivity extends Activity {
         chooseJson.setOnClickListener(v -> chooseModelJson());
         root.addView(chooseJson);
 
+        Button faceDiagnostics = button("Diagnóstico visual FaceTrack (câmera + pontos)");
+        faceDiagnostics.setOnClickListener(v -> {
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+                Toast.makeText(this, "Conceda a câmera e abra o diagnóstico novamente.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            sendBoolean(OverlayService.ACTION_CAMERA, true);
+            startActivity(new Intent(this, FaceTrackDiagnosticsActivity.class));
+        });
+        root.addView(faceDiagnostics);
+
         Button exportLogs = button("Salvar diagnóstico / logs");
         exportLogs.setOnClickListener(v -> {
             VtuberLog.i("MainActivity", "User requested diagnostic export");

@@ -93,3 +93,15 @@ See [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md) for the exact depende
 
 
 See [OpenVT integration notes](docs/OPENVT_INTEGRATION_NOTES.md) for the tracking architecture and compatibility decisions.
+
+
+## Diagnóstico visual FaceTrack (0.21.0)
+
+A tela **Diagnóstico visual FaceTrack** é uma ferramenta temporária de desenvolvimento:
+- mostra o bitmap RGB entregue ao MediaPipe, sem espelhar a imagem;
+- aplica à visualização a mesma rotação informada à inferência;
+- sobrepõe os pontos faciais retornados pelo modelo, realçando olhos, nariz e boca;
+- apresenta eyeBlinkLeft/Right, jawOpen, mouthSmileLeft/Right e pose yaw/pitch/roll;
+- informa a idade do último quadro e do último resultado para separar atraso de câmera e inferência.
+
+A tela é uma Activity não exportada, ativa somente em primeiro plano, com FLAG_SECURE. O preview não aparece no overlay flutuante, não é gravado e não é enviado por broadcast. Ao sair da tela, a publicação de quadros é desativada e o bitmap temporário é liberado. Remover esta ferramenta antes da versão pública.

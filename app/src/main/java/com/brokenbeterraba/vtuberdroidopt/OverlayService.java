@@ -1465,6 +1465,7 @@ public final class OverlayService extends Service {
                         return;
                     }
                     final int frameRotation = getCameraRotationDegrees(characteristics);
+                    FaceTrackDiagnostics.publishFrame(bitmap, frameRotation);
                     final Bitmap frameBitmap = bitmap;
                     bitmap = null;
                     if (!isCameraGenerationCurrent(token, ownerThread, reader)) {
@@ -1868,6 +1869,7 @@ public final class OverlayService extends Service {
         if (cameraGeneration != token) return;
         long now = System.currentTimeMillis();
         if (result == null || result.faceLandmarks().isEmpty()) {
+            FaceTrackDiagnostics.publishNoFace(frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight);
             if (lastFaceTimestamp == 0L || now - lastFaceTimestamp > 850L) {
                 if (!faceTrackingLost) {
                     faceTrackingLost = true;
@@ -1979,6 +1981,7 @@ public final class OverlayService extends Service {
         float blinkLeftAdjusted = blinkLeft;
         float blinkRightAdjusted = blinkRight;
         List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
+        FaceTrackDiagnostics.publishFace(landmarks, blend, frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight, yaw, pitch, roll);
         float leftEyeVisibility = eyeVisibility(landmarks, 362, 385, 387, 263, 373, 380);
         float rightEyeVisibility = eyeVisibility(landmarks, 33, 160, 158, 133, 153, 144);
         if (AppSettings.bool(this, AppSettings.EYE_GEOMETRY_CORRECTION, true)) {

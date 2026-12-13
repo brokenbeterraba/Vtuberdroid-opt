@@ -32,6 +32,10 @@
             android:configChanges="keyboardHidden|orientation|screenSize"
             android:label="Depuração Wi-Fi / olhar por toque" />
         <activity
+            android:name=".FaceTrackDiagnosticsActivity"
+            android:exported="false"
+            android:label="Diagnóstico visual FaceTrack" />
+        <activity
             android:name=".AdvancedSettingsActivity"
             android:exported="false"
             android:label="Configurações avançadas" />
