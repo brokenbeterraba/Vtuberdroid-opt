@@ -49,6 +49,7 @@ public final class TouchDebugActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        ThemeHelper.apply(this);
         super.onCreate(savedInstanceState);
         buildUi();
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener);
@@ -92,13 +93,13 @@ public final class TouchDebugActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(pad, pad, pad, pad);
-        root.setBackgroundColor(android.graphics.Color.rgb(248, 247, 250));
+        root.setBackgroundColor(ThemeHelper.background(this));
         scroll.addView(root);
 
         TextView title = new TextView(this);
         title.setText("Depuração Wi-Fi • olhar por toque");
         title.setTextSize(22);
-        title.setTextColor(android.graphics.Color.rgb(38, 31, 46));
+        title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
 
         addNote(root, "Recurso opcional. O leitor ADB é mantido pelo OverlayService, não por esta tela. Depois de iniciar, você pode voltar ao menu ou abrir outro aplicativo sem perder o rastreamento, desde que a sobreposição continue ativa.");
@@ -135,7 +136,7 @@ public final class TouchDebugActivity extends Activity {
 
         status = new TextView(this);
         status.setTextSize(14);
-        status.setTextColor(android.graphics.Color.rgb(55, 48, 62));
+        status.setTextColor(ThemeHelper.secondaryText(this));
         status.setPadding(0, dp(14), 0, dp(8));
         status.setGravity(Gravity.START);
         status.setText("Captura desligada. Nenhuma coordenada está sendo lida.");
@@ -215,7 +216,7 @@ public final class TouchDebugActivity extends Activity {
         TextView note = new TextView(this);
         note.setText(message);
         note.setTextSize(13);
-        note.setTextColor(android.graphics.Color.DKGRAY);
+        note.setTextColor(ThemeHelper.secondaryText(this));
         note.setPadding(0, dp(10), 0, dp(10));
         root.addView(note);
     }
