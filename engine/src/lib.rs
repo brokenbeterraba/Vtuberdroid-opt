@@ -435,11 +435,35 @@ impl Engine {
     }
 
     fn render_frame(&mut self, delta: f32) -> Result<(), String> {
-        if let Some(lip_sync) = self.avatar.animator.lip_sync.as_mut() {
-            lip_sync.set_level(f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed)));
+        // Keep the Cubism frame order explicit so face tracking is applied before
+        // physics. ModelAnimator::update() performs physics and mesh generation
+        // internally; calling it here and then applying FaceTrack would advance
+        // physics twice and make it consume stale (pre-tracking) head parameters.
+        let delta = delta.clamp(0.0, MAX_FRAME_DELTA);
+        let animator = &mut self.avatar.animator;
+        let runtime = &mut self.avatar.runtime;
+        runtime.reset_parameters();
+        runtime.reset_part_opacities();
+        runtime.set_opacity(1.0);
+
+        animator.motions.tick(delta);
+        animator.motions.apply(runtime);
+        if let Some(blink) = animator.eye_blink.as_mut() {
+            blink.update(runtime, &animator.motions, delta);
         }
-        self.avatar.animator.update(&mut self.avatar.runtime, delta)
-            .ok_or_else(|| "model update failed".to_string())?;
+        animator.expressions.tick(delta);
+        animator.expressions.apply(runtime);
+        if let Some(breath) = animator.breath.as_mut() {
+            breath.update(runtime, delta);
+        }
+        if let Some(look_at) = animator.look_at.as_mut() {
+            look_at.update(runtime, delta);
+        }
+        if let Some(lip_sync) = animator.lip_sync.as_mut() {
+            lip_sync.set_level(f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed)));
+            lip_sync.apply(runtime);
+        }
+        runtime.apply_parameter_overrides();
 
         // Face values are normalized and calibrated in the Android FaceTrack worker.
         // Keep each side independent so asymmetrical facial expressions survive JNI.
@@ -502,11 +526,11 @@ impl Engine {
                 continue;
             }
             if let Some(parameter_index) = index {
-                self.avatar.runtime.set_parameter_by_index(*parameter_index, value);
+                runtime.set_parameter_by_index(*parameter_index, value);
             }
         }
         // Apply model-authored Cubism physics when the model includes physics3.json.
-        self.avatar.runtime.apply_physics(delta);
+        runtime.apply_physics(delta);
 
         // Fallback body inertia for models without a physics3.json. This does
         // not invent hair rigging: it drives the standard body-angle parameters
@@ -530,13 +554,14 @@ impl Engine {
                 (self.avatar.body_spring[axis] + self.avatar.body_velocity[axis] * dt)
                     .clamp(-10.0, 10.0);
             if let Some(parameter_index) = self.avatar.body_parameter_indices[axis] {
-                self.avatar.runtime.set_parameter_by_index(
+                runtime.set_parameter_by_index(
                     parameter_index, self.avatar.body_spring[axis]);
             }
         }
         }
 
-        self.avatar.runtime.update_meshes()
+        runtime.apply_pose(delta);
+        runtime.update_meshes()
             .ok_or_else(|| "face tracking mesh update failed".to_string())?;
 
         let frame = match self.surface.get_current_texture() {
