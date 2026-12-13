@@ -90,6 +90,55 @@ public final class MainActivity extends Activity {
         VtuberLog.i("MainActivity", "Application started; Android API="
                 + Build.VERSION.SDK_INT + ", device=" + Build.MANUFACTURER + " " + Build.MODEL);
         VtuberLog.captureLogcatAsync("previous-session-startup");
+        if (AppSettings.bool(this, "camera_resolution_setup_done", false)) {
+            enterMainApplication();
+        } else {
+            showCameraResolutionSetup();
+        }
+    }
+
+    private void showCameraResolutionSetup() {
+        new AlertDialog.Builder(this)
+                .setTitle("Configuração inicial da câmera")
+                .setMessage("O VtuberDroid vai procurar automaticamente uma resolução de vídeo compatível com sua câmera frontal. Se não conseguir identificar uma opção adequada, usará 1080p como padrão. Resoluções maiores, como 2K e 4K, poderão ser selecionadas depois em Avançado.")
+                .setCancelable(false)
+                .setPositiveButton("Concluir", (dialog, which) -> detectCameraResolution())
+                .show();
+    }
+
+    private void detectCameraResolution() {
+        final android.app.ProgressDialog progress = new android.app.ProgressDialog(this);
+        progress.setMessage("Identificando a resolução da câmera…");
+        progress.setCancelable(false);
+        progress.show();
+        new Thread(() -> {
+            android.util.Size detected = CameraResolutionDetector.detect(getApplicationContext());
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                progress.dismiss();
+                android.content.SharedPreferences prefs = AppSettings.prefs(this);
+                if (detected != null) {
+                    String resolution = detected.getWidth() + "x" + detected.getHeight();
+                    prefs.edit().putString(AppSettings.CAMERA_SIZE, resolution)
+                            .putBoolean("camera_resolution_setup_done", true).apply();
+                    VtuberLog.i("CameraSetup", "Automatically selected supported front camera stream " + resolution);
+                    enterMainApplication();
+                } else {
+                    prefs.edit().putString(AppSettings.CAMERA_SIZE, "1920x1080")
+                            .putBoolean("camera_resolution_setup_done", true).apply();
+                    VtuberLog.w("CameraSetup", "Could not identify a suitable camera stream; using 1920x1080 fallback");
+                    new AlertDialog.Builder(this)
+                            .setTitle("Resolução da câmera não identificada")
+                            .setMessage("A resolução da câmera não foi identificada. O aplicativo ficará configurado em 1080p. Se sua câmera oferecer uma resolução maior, como 2K ou 4K, você poderá selecioná-la em Avançado > Resolução da câmera.")
+                            .setCancelable(false)
+                            .setPositiveButton("Okey", (warning, button) -> enterMainApplication())
+                            .show();
+                }
+            });
+        }, "camera-resolution-detect").start();
+    }
+
+    private void enterMainApplication() {
         buildNativeUi();
         cameraStatusReceiver = new android.content.BroadcastReceiver() {
             @Override public void onReceive(android.content.Context context, Intent intent) {
