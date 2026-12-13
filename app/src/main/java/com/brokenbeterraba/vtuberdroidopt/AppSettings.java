@@ -130,7 +130,9 @@ public final class AppSettings {
             "Sensibilidade do rastreamento facial","Movimento da cabeça (esquerda/direita)",
             "Inclinação da cabeça (cima/baixo)","Piscar dos olhos","Abertura da boca","Direção do olhar",
             "Expressões (sobrancelhas, sorriso e olhos)","Suavização do movimento","Recalibração automática",
-            "Detecção do rosto","Presença do rosto","Rastreamento do rosto","Resolução original","FPS original"
+            "Detecção do rosto","Presença do rosto","Rastreamento do rosto","Resolução original","FPS original",
+            "Perfil de rastreamento","Economia de bateria","Desempenho","Qualidade",
+            "Abertura máxima dos olhos (0 = sem limite)"
         };
         String[] en = {
             "Home","Advanced","Start floating avatar","Stop overlay and tracking",
@@ -143,7 +145,9 @@ public final class AppSettings {
             "App language","Automatic (system language)","Português","Save settings",
             "Face tracking sensitivity","Head movement (left/right)","Head tilt (up/down)","Eye blinking",
             "Mouth opening","Gaze direction","Expressions (eyebrows, smile and eyes)","Motion smoothing",
-            "Automatic recentering","Face detection","Face presence","Face tracking","Original resolution","Original FPS"
+            "Automatic recentering","Face detection","Face presence","Face tracking","Original resolution","Original FPS",
+            "Tracking profile","Battery saver","Performance","Quality",
+            "Maximum eye openness (0 = no limit)"
         };
         String[] es = {
             "Inicio","Avanzado","Iniciar avatar flotante","Detener overlay y seguimiento",
