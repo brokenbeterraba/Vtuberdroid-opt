@@ -1934,14 +1934,19 @@ public final class OverlayService extends Service {
                 -1.0f, 1.0f);
 
         float innerUp = expressionScore(blend, "browInnerUp");
-        float browLeft = clamp(innerUp * 0.45f
+        float browLeftRaw = clamp(innerUp * 0.45f
                 + expressionScore(blend, "browOuterUpLeft") * 0.25f
                 - expressionScore(blend, "browDownLeft") * 0.95f, -1.0f, 1.0f);
-        float browRight = clamp(innerUp * 0.45f
+        float browRightRaw = clamp(innerUp * 0.45f
                 + expressionScore(blend, "browOuterUpRight") * 0.25f
                 - expressionScore(blend, "browDownRight") * 0.95f, -1.0f, 1.0f);
-        browLeft = clamp(browLeft * expressionGain, -1.0f, 1.0f);
-        browRight = clamp(browRight * expressionGain, -1.0f, 1.0f);
+        // A fringe can hide only one eyebrow. Keep independent brow motion, but
+        // borrow a small amount from the opposite side when the two estimates
+        // disagree sharply, reducing one-frame hallucinations without flattening
+        // intentional asymmetric expressions.
+        float[] stableBrows = FaceExpressionMath.stabilizeBilateral(browLeftRaw, browRightRaw);
+        float browLeft = clamp(stableBrows[0] * expressionGain, -1.0f, 1.0f);
+        float browRight = clamp(stableBrows[1] * expressionGain, -1.0f, 1.0f);
 
         float cheekPuff = clamp(Math.max(expressionScore(blend, "cheekPuff"),
                 (expressionScore(blend, "cheekSquintLeft")
@@ -1994,17 +1999,17 @@ public final class OverlayService extends Service {
 
     private float correctBlinkByEyeGeometry(float blinkScore, float ear) {
         if (!Float.isFinite(ear) || ear < 0.0f) return blinkScore;
-        // A wide-open eye (high eye-aspect ratio) contradicts a strong blink
-        // classifier score. Attenuate only the contradictory portion; when
-        // the eyelid is actually closing, keep MediaPipe's blendshape intact.
+        // Eye landmarks can be inferred through bangs, glasses or partial eyelid
+        // occlusion. Geometry is therefore a soft veto, never an absolute one:
+        // it may damp a contradictory blink slightly, but cannot erase it.
         float openness = clamp((ear - 0.10f) / 0.18f, 0.0f, 1.0f);
-        if (openness <= 0.72f) return blinkScore;
-        float keep = clamp((1.0f - openness) / 0.28f, 0.0f, 1.0f);
-        return blinkScore * keep;
+        float geometryConfidence = clamp((openness - 0.78f) / 0.22f, 0.0f, 1.0f);
+        float keep = 1.0f - 0.35f * geometryConfidence;
+        return clamp(blinkScore * keep, 0.0f, 1.0f);
     }
 
     private void updateExpressionNeutralBaseline(Map<String, Float> blend) {
-        if (expressionBaselineReady) return;
+        if (expressionBaselineReady || !FaceExpressionMath.isNeutralCalibrationFrame(blend)) return;
         neutralCalibrationFrames++;
         for (Map.Entry<String, Float> entry : blend.entrySet()) {
             float previous = neutralBlendshapeBaseline.containsKey(entry.getKey())
