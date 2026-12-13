@@ -33,3 +33,10 @@ The app unit tests cover:
 - Display-rotation fallback, which intentionally uses the counter-clockwise convention.
 - Independent yaw, pitch and roll extraction using synthetic Y-X-Z rotation matrices.
 - Invalid MediaPipe pose matrices.
+
+
+## Partial eye occlusion (fringe / hair)
+
+When the Face Landmarker model exposes per-landmark visibility, FaceTrack averages visibility across the six eye-contour points on each side. If one eye is judged occluded while the other remains visible, the app partially borrows the visible eye's openness and gaze estimate. When both eyes are visible, independent winks are preserved. If the model does not emit visibility values, the feature is inert and the existing two-eye path is retained.
+
+This is a conservative fallback, not a guarantee that a fully covered eye can be reconstructed. The MediaPipe Face Landmarker output may omit landmark visibility depending on the model bundle. Device tests should include side-swept bangs, straight fringe over one eye, glasses, hand-over-eye, and head turns in both directions. The diagnostic line reports eyeVisibility=(left,right); -1 means the model did not provide visibility.
