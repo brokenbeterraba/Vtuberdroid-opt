@@ -1972,7 +1972,7 @@ public final class OverlayService extends Service {
         float mouthGain = AppSettings.mouthSensitivity(this);
         float expressionGain = AppSettings.expressionSensitivity(this);
 
-        yaw = clamp((yaw - faceBaseYaw) * headGain, -60.0f, 60.0f);
+        yaw = -clamp((yaw - faceBaseYaw) * headGain, -60.0f, 60.0f);
         pitch = clamp((pitch - faceBasePitch) * pitchGain, -60.0f, 60.0f);
         roll = AppSettings.bool(this, AppSettings.HEAD_ROLL_ENABLED, true)
                 ? clamp((roll - faceBaseRoll) * headGain, -60.0f, 60.0f) : 0.0f;
@@ -1981,27 +1981,17 @@ public final class OverlayService extends Service {
         float blinkRight = score(blend, "eyeBlinkRight");
         float squintLeft = expressionScore(blend, "eyeSquintLeft");
         float squintRight = expressionScore(blend, "eyeSquintRight");
-        float blinkLeftAdjusted = blinkLeft;
-        float blinkRightAdjusted = blinkRight;
         float leftEyeVisibility = eyeVisibility(landmarks, 362, 385, 387, 263, 373, 380);
         float rightEyeVisibility = eyeVisibility(landmarks, 33, 160, 158, 133, 153, 144);
-        if (AppSettings.bool(this, AppSettings.EYE_GEOMETRY_CORRECTION, true)) {
-            float leftEar = eyeAspectRatio(landmarks, 362, 385, 387, 263, 373, 380);
-            float rightEar = eyeAspectRatio(landmarks, 33, 160, 158, 133, 153, 144);
-            blinkLeftAdjusted = correctBlinkByEyeGeometry(blinkLeft, leftEar);
-            blinkRightAdjusted = correctBlinkByEyeGeometry(blinkRight, rightEar);
-        }
-        // Squint is an eye-smile channel, not a blink. Mixing it into EyeOpen
-        // made smiling close the eyes even when the user was not blinking.
-        float leftEyeOpen = clamp(1.0f - blinkLeftAdjusted * blinkGain, 0.0f, 1.0f);
-        float rightEyeOpen = clamp(1.0f - blinkRightAdjusted * blinkGain, 0.0f, 1.0f);
-        // Keep independent winks when both eyes are visible. If the model exposes
-        // per-landmark visibility and hair/fringe hides one eye, infer that eye's
-        // openness from the visible eye instead of turning the fringe into a blink.
-        leftEyeOpen = FaceOcclusionMath.borrowFromVisibleEye(
+        // Use the model's blink scores directly. The former per-eye geometry
+        // veto could damp one side more than the other and create a wide-open eye.
+        float leftEyeOpen = clamp(1.0f - blinkLeft * blinkGain, 0.0f, 1.0f);
+        float rightEyeOpen = clamp(1.0f - blinkRight * blinkGain, 0.0f, 1.0f);
+        // Correct both eyes from the same original pair to avoid order bias.
+        float[] correctedEyes = FaceOcclusionMath.correctBilateralEyeOpenness(
                 leftEyeOpen, rightEyeOpen, leftEyeVisibility, rightEyeVisibility);
-        rightEyeOpen = FaceOcclusionMath.borrowFromVisibleEye(
-                rightEyeOpen, leftEyeOpen, rightEyeVisibility, leftEyeVisibility);
+        leftEyeOpen = correctedEyes[0];
+        rightEyeOpen = correctedEyes[1];
         // Preserve independent winks when facing forward. When the head turns
         // and one eyelid becomes occluded, borrow the more reliable open eye.
         if (AppSettings.linkBlinkWhenTurned(this)) {
@@ -2014,7 +2004,7 @@ public final class OverlayService extends Service {
 
         float lookLeft = score(blend, "eyeLookOutLeft") - score(blend, "eyeLookInLeft");
         float lookRight = score(blend, "eyeLookInRight") - score(blend, "eyeLookOutRight");
-        float gazeX = clamp(FaceOcclusionMath.visibilityWeightedAverage(
+        float gazeX = -clamp(FaceOcclusionMath.visibilityWeightedAverage(
                 lookLeft, lookRight, leftEyeVisibility, rightEyeVisibility) * gazeGain, -1.0f, 1.0f);
         float gazeUpLeft = score(blend, "eyeLookUpLeft");
         float gazeUpRight = score(blend, "eyeLookUpRight");
