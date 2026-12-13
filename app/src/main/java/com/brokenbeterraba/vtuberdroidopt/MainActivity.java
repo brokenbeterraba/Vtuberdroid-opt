@@ -115,12 +115,6 @@ public final class MainActivity extends Activity {
         requestStartupPermissions();
     }
 
-    @Override protected void onDestroy() {
-        loadingCamera = false;
-        loadingHandler.removeCallbacks(loadingAnimation);
-        super.onDestroy();
-    }
-
     @Override protected void onResume() {
         super.onResume();
         int desiredTheme = ThemeHelper.resolveStyle(this);
@@ -349,6 +343,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        loadingCamera = false;
+        loadingHandler.removeCallbacks(loadingAnimation);
         if (shutdownReceiver != null) {
             try { unregisterReceiver(shutdownReceiver); } catch (RuntimeException ignored) { }
             shutdownReceiver = null;
