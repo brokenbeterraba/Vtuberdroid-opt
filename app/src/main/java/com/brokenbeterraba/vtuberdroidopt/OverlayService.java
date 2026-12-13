@@ -315,6 +315,11 @@ public final class OverlayService extends Service {
             } else if (faceAge > 4000L) {
                 publishCameraStatus("NO_FACE", "Inferência ativa; nenhum rosto reconhecido. Ajuste luz e enquadramento.");
                 cameraRecoveryAttempts = 0;
+            } else if (measuredInferenceFps < 8.0) {
+                publishCameraStatus("DEGRADED", String.format(java.util.Locale.US,
+                        "Rastreamento ativo, mas lento: captura=%.1ffps; inferência=%.1ffps; descartes=%.0f%%. Reduza a resolução ou use o perfil Desempenho.",
+                        measuredCameraFps, measuredInferenceFps, measuredDropPercent));
+                cameraRecoveryAttempts = 0;
             } else {
                 publishCameraStatus("OK", String.format(java.util.Locale.US,
                         "Câmera + MediaPipe + rosto OK; captura=%.1ffps; rastreio=%.1ffps; descartes=%.0f%%; delegate=%s; JNI=%s; overlay=%s; render=%s",
