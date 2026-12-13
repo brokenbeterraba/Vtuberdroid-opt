@@ -340,20 +340,12 @@ impl Engine {
         }).collect::<Result<Vec<_>, _>>()?;
         drop(loaded);
 
-        let mut expressions = mocari::ExpressionManager::new();
-        if let Some(reference) = runtime.model().expressions().first() {
-            match load_expression(model_dir.join(reference.file())) {
-                Ok(expression) => expressions.play(expression),
-                Err(error) => warn!(
-                    "[engine] default expression '{}' could not be loaded: {}",
-                    reference.name(), error
-                ),
-            }
-        }
+        // model3.json lists toggleable expressions, not a guaranteed neutral default.
+        // Keep the manager empty until the user explicitly selects an expression.
 
         let mut animator = ModelAnimator {
             motions: MotionManager::new(),
-            expressions,
+            expressions: mocari::ExpressionManager::new(),
             eye_blink: Some(EyeBlink::default()),
             breath: Some(Breath::default()),
             look_at: None,
@@ -581,8 +573,6 @@ impl Engine {
         if let Some(blink) = animator.eye_blink.as_mut() {
             blink.update(runtime, &animator.motions, delta);
         }
-        animator.expressions.tick(delta);
-        animator.expressions.apply(runtime);
         if let Some(breath) = animator.breath.as_mut() {
             breath.update(runtime, delta);
         }
@@ -659,6 +649,11 @@ impl Engine {
                 runtime.set_parameter_by_index(*parameter_index, value);
             }
         }
+        // Layer explicitly selected Cubism expressions over current face tracking.
+        // This lets exp3.json additive/multiply/overwrite blends affect the live pose
+        // instead of being erased by FaceTrack on every rendered frame.
+        animator.expressions.tick(delta);
+        animator.expressions.apply(runtime);
         // Apply model-authored Cubism physics when the model includes physics3.json.
         runtime.apply_physics(delta);
 
