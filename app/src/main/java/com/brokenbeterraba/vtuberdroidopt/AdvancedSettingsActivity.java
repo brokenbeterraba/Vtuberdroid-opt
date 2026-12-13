@@ -40,7 +40,7 @@ public final class AdvancedSettingsActivity extends Activity {
         title.setTextSize(23);
         title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
-        addNote(root, "A opção original prioriza o formato normal de vídeo da câmera, evitando fluxos quadrados de alta resolução. O FaceTrack exige Android 9 (API 28); em Android 5–8 a instalação é experimental e o rastreamento pode não iniciar.");
+        addNote(root, "A opção original usa o maior fluxo de vídeo convencional disponível. O aplicativo requer Android 9 (API 28) ou superior.");
         addSpinner(root, "Perfil de rastreamento", new String[]{
                         "Economia de bateria", "Desempenho", "Qualidade"},
                 AppSettings.TRACKING_PROFILE,
