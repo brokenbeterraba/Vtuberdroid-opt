@@ -9,6 +9,13 @@ void vtuber_engine_run(ANativeWindow* window, const char* model_path,
 void vtuber_engine_stop();
 void vtuber_engine_resize(std::uint32_t width, std::uint32_t height);
 void vtuber_engine_set_lip_sync(float level);
+void vtuber_engine_set_lip_sync_active(bool active);
+void vtuber_engine_play_expression(const char* path);
+void vtuber_engine_play_motion(const char* path);
+void vtuber_engine_stop_expressions();
+void vtuber_engine_stop_motions();
+void vtuber_engine_set_variant(const char* path, bool enabled);
+void vtuber_engine_set_cache_directory(const char* path);
 void vtuber_engine_set_face_tracking(bool enabled, float yaw, float pitch, float roll,
                                      float left_eye_open, float right_eye_open,
                                      float gaze_x, float gaze_y, float mouth_open,
@@ -17,7 +24,8 @@ void vtuber_engine_set_face_tracking(bool enabled, float yaw, float pitch, float
                                      float cheek_puff, float smoothing);
 void vtuber_engine_set_texture_config(std::uint32_t max_texture_side,
                                        std::uint32_t memory_budget_mb,
-                                       std::uint32_t render_fps);
+                                       std::uint32_t render_fps,
+                                       std::uint32_t physics_fps);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -74,9 +82,47 @@ Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeResize(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativePlayExpression(
+    JNIEnv* env, jobject /* thiz */, jstring path) {
+    if (path == nullptr) return;
+    const char* value = env->GetStringUTFChars(path, nullptr);
+    if (value == nullptr || env->ExceptionCheck()) return;
+    vtuber_engine_play_expression(value);
+    env->ReleaseStringUTFChars(path, value);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativePlayMotion(
+    JNIEnv* env, jobject /* thiz */, jstring path) {
+    if (path == nullptr) return;
+    const char* value = env->GetStringUTFChars(path, nullptr);
+    if (value == nullptr || env->ExceptionCheck()) return;
+    vtuber_engine_play_motion(value);
+    env->ReleaseStringUTFChars(path, value);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeStopExpressions(
+    JNIEnv* /* env */, jobject /* thiz */) {
+    vtuber_engine_stop_expressions();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeStopMotions(
+    JNIEnv* /* env */, jobject /* thiz */) {
+    vtuber_engine_stop_motions();
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetLipSync(
     JNIEnv* /* env */, jobject /* thiz */, jfloat level) {
     vtuber_engine_set_lip_sync(level);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetLipSyncActive(
+    JNIEnv* /* env */, jobject /* thiz */, jboolean active) {
+    vtuber_engine_set_lip_sync_active(active == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -92,11 +138,32 @@ Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetFaceTracking(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetVariant(
+    JNIEnv* env, jobject /* thiz */, jstring path, jboolean enabled) {
+    if (path == nullptr) return;
+    const char* value = env->GetStringUTFChars(path, nullptr);
+    if (value == nullptr || env->ExceptionCheck()) return;
+    vtuber_engine_set_variant(value, enabled == JNI_TRUE);
+    env->ReleaseStringUTFChars(path, value);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetCacheDirectory(
+    JNIEnv* env, jobject /* thiz */, jstring path) {
+    if (path == nullptr) return;
+    const char* value = env->GetStringUTFChars(path, nullptr);
+    if (value == nullptr || env->ExceptionCheck()) return;
+    vtuber_engine_set_cache_directory(value);
+    env->ReleaseStringUTFChars(path, value);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetTextureConfig(
     JNIEnv* /* env */, jobject /* thiz */, jint max_texture_side, jint memory_budget_mb,
-    jint render_fps) {
+    jint render_fps, jint physics_fps) {
     vtuber_engine_set_texture_config(
-        static_cast<std::uint32_t>(max_texture_side > 0 ? max_texture_side : 512),
-        static_cast<std::uint32_t>(memory_budget_mb > 0 ? memory_budget_mb : 24),
-        static_cast<std::uint32_t>(render_fps > 0 ? render_fps : 24));
+        static_cast<std::uint32_t>(max_texture_side > 0 ? max_texture_side : 2048),
+        static_cast<std::uint32_t>(memory_budget_mb > 0 ? memory_budget_mb : 128),
+        static_cast<std::uint32_t>(render_fps > 0 ? render_fps : 30),
+        static_cast<std::uint32_t>(physics_fps > 0 ? physics_fps : 30));
 }

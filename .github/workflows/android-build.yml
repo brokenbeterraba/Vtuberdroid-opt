@@ -2,7 +2,7 @@ name: Android debug APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/openvt-inspired-tracking-*', 'feature/face-track-stability-*', 'feature/camera-capture-lifecycle-*', 'feature/facetrack-rewrite-*', 'feature/facetrack-stable-restore-*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -47,6 +47,10 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
+      - name: Run Live2D engine unit tests
+        working-directory: engine
+        run: cargo test --lib
+
       - name: Compile native Live2D engine with an Android SONAME
         working-directory: engine
         env:
@@ -62,6 +66,9 @@ jobs:
         with:
           gradle-version: '8.9'
           cache-provider: basic
+
+      - name: Run Android coordinate unit tests
+        run: gradle --no-daemon --stacktrace testDebugUnitTest
 
       - name: Build debug APK
         run: gradle --no-daemon --stacktrace assembleDebug

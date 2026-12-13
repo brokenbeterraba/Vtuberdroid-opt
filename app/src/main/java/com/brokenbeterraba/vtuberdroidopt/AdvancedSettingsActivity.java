@@ -19,6 +19,7 @@ public final class AdvancedSettingsActivity extends Activity {
     private android.content.SharedPreferences prefs;
 
     @Override protected void onCreate(Bundle state) {
+        ThemeHelper.apply(this);
         super.onCreate(state);
         prefs = AppSettings.prefs(this);
         int pad = dp(16);
@@ -26,36 +27,46 @@ public final class AdvancedSettingsActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(pad, pad, pad, pad);
-        root.setBackgroundColor(Color.rgb(248,247,250));
+        root.setBackgroundColor(ThemeHelper.background(this));
         scroll.addView(root);
 
         TextView title = new TextView(this);
         title.setText("Configurações avançadas");
         title.setTextSize(23);
-        title.setTextColor(Color.rgb(38,31,46));
+        title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
-        addNote(root, "Captura facial a 640 × 480 e 15 FPS é o padrão equilibrado. Ao ativar a câmera, mantenha uma expressão neutra por cerca de 1 segundo para calibrar seu rosto. Depois faça as expressões normalmente. Valores menores reduzem o custo em aparelhos modestos.");
+        addNote(root, "Configuração móvel recomendada para rastreamento estável: câmera frontal, captura 640 × 480, entrada facial limitada a 480 × 360 e orçamento de texturas de 64 MB. A malha facial permanece completa; apenas a imagem de entrada é reduzida.");
 
+        addSpinner(root, "Tema do aplicativo", new String[]{"Automático do sistema", "Claro", "Escuro"},
+                AppSettings.APP_THEME, new String[]{"system","light","dark"}, "system");
         addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
-        addSpinner(root, "Resolução da captura facial", new String[]{"160 × 120 (econômico)", "320 × 240", "640 × 480 (recomendado)", "1280 × 720 (limitado a 640 × 480)"},
-                AppSettings.CAMERA_SIZE, new String[]{"160x120","320x240","640x480","1280x720"}, "640x480");
-        addSpinner(root, "FPS da câmera", new String[]{"10 FPS (econômico)", "15 FPS (recomendado)", "24 FPS", "30 FPS (pesado)"},
-                AppSettings.CAMERA_FPS, new String[]{"10","15","24","30"}, "15");
-        addSpinner(root, "FPS do renderizador Live2D", new String[]{"12 FPS (máxima economia)", "15 FPS", "20 FPS (econômico)", "24 FPS (padrão)", "30 FPS (mais fluido)"},
-                AppSettings.RENDER_FPS, new String[]{"12","15","20","24","30"}, "24");
-        addSpinner(root, "Lado máximo das texturas do modelo", new String[]{"256 px", "512 px (recomendado)", "1024 px", "2048 px (pesado)"},
-                AppSettings.TEXTURE_SIDE, new String[]{"256","512","1024","2048"}, "512");
-        addSpinner(root, "Orçamento de memória para texturas", new String[]{"24 MB", "48 MB", "64 MB (padrão)", "80 MB", "100 MB (limite)"},
-                AppSettings.TEXTURE_BUDGET, new String[]{"24","48","64","80","100"}, "64");
+        addSpinner(root, "Resolução da captura facial", new String[]{"160 × 120", "320 × 240", "640 × 480 (padrão)", "1280 × 720 (720p)", "1920 × 1080 (1080p)", "3840 × 2160 (4K)"},
+                AppSettings.CAMERA_SIZE, new String[]{"160x120","320x240","640x480","1280x720","1920x1080","3840x2160"}, "640x480");
+        addSpinner(root, "FPS da câmera", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
+                AppSettings.CAMERA_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
+        addSpinner(root, "FPS do renderizador Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
+                AppSettings.RENDER_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
+        addSpinner(root, "FPS da física Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
+                AppSettings.PHYSICS_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
+        addSpinner(root, "Resolução máxima das texturas (4096 preserva texturas Live2D originais)", new String[]{"512 px", "1024 px", "2048 px", "4096 px (original)"},
+                AppSettings.TEXTURE_SIDE, new String[]{"512","1024","2048","4096"}, "2048");
+        prefs.edit().putString(AppSettings.TEXTURE_BUDGET,
+                String.valueOf(AppSettings.textureBudget(this))).apply();
+        addSpinner(root, "Orçamento de memória de texturas", new String[]{"32 MB", "64 MB (padrão)", "80 MB", "100 MB"},
+                AppSettings.TEXTURE_BUDGET, new String[]{"32","64","80","100"}, "64");
 
         addNote(root, "Sensibilidade do rastreamento facial");
-        addSeek(root, "Movimento da cabeça", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
-        addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 165, "%");
+        addSeek(root, "Movimento da cabeça (esquerda/direita)", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
+        addSeek(root, "Inclinação da cabeça (cima/baixo)", AppSettings.SENSITIVITY_PITCH, 50, 300, 175, "%");
+        addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 100, "%");
         addSeek(root, "Abertura da boca", AppSettings.SENSITIVITY_MOUTH, 50, 250, 150, "%");
         addSeek(root, "Direção do olhar", AppSettings.SENSITIVITY_GAZE, 50, 250, 135, "%");
         addSeek(root, "Expressões (sobrancelhas, sorriso e olhos)", AppSettings.SENSITIVITY_EXPRESSION, 50, 250, 160, "%");
         addSeek(root, "Suavização do movimento", AppSettings.SMOOTHING, 0, 95, 40, "%");
+        addNote(root, "Lip sync pelo microfone (independente da câmera)");
+        addSeek(root, "Sensibilidade do microfone", AppSettings.MIC_LIPSYNC_SENSITIVITY, 50, 300, 100, "%");
+        addSeek(root, "Filtro de ruído do microfone", AppSettings.MIC_NOISE_GATE, 0, 30, 8, "‰");
 
         addSpinner(root, "Recalibração automática", new String[]{
                 "Fixo — não recalibrar automaticamente",
@@ -66,30 +77,30 @@ public final class AdvancedSettingsActivity extends Activity {
         addNote(root, "Correção de piscada assimétrica");
         CheckBox eyeGeometry = new CheckBox(this);
         eyeGeometry.setText("Validar piscadas pela geometria das pálpebras");
-        eyeGeometry.setTextColor(Color.DKGRAY);
+        eyeGeometry.setTextColor(ThemeHelper.secondaryText(this));
         eyeGeometry.setChecked(AppSettings.bool(this, AppSettings.EYE_GEOMETRY_CORRECTION, true));
         root.addView(eyeGeometry);
         CheckBox linkBlink = new CheckBox(this);
         linkBlink.setText("Vincular os olhos quando o rosto estiver virado");
-        linkBlink.setTextColor(Color.DKGRAY);
+        linkBlink.setTextColor(ThemeHelper.secondaryText(this));
         linkBlink.setChecked(AppSettings.linkBlinkWhenTurned(this));
         root.addView(linkBlink);
         addSeek(root, "Ângulo para vincular os olhos", AppSettings.BLINK_LINK_ANGLE, 15, 45, 28, "°");
 
         addNote(root, "Confiança mínima do detector facial (valores maiores evitam falsos positivos, mas podem perder o rosto em luz ruim)");
-        addSeek(root, "Detecção do rosto", AppSettings.FACE_DETECTION_CONFIDENCE, 30, 80, 50, "%");
-        addSeek(root, "Presença do rosto", AppSettings.FACE_PRESENCE_CONFIDENCE, 30, 80, 50, "%");
-        addSeek(root, "Rastreamento do rosto", AppSettings.FACE_TRACKING_CONFIDENCE, 30, 80, 50, "%");
+        addSeek(root, "Detecção do rosto", AppSettings.FACE_DETECTION_CONFIDENCE, 20, 80, 40, "%");
+        addSeek(root, "Presença do rosto", AppSettings.FACE_PRESENCE_CONFIDENCE, 20, 80, 40, "%");
+        addSeek(root, "Rastreamento do rosto", AppSettings.FACE_TRACKING_CONFIDENCE, 20, 80, 35, "%");
 
         CheckBox headRoll = new CheckBox(this);
         headRoll.setText("Inclinar a cabeça junto com a personagem (rotação lateral)");
-        headRoll.setTextColor(Color.DKGRAY);
+        headRoll.setTextColor(ThemeHelper.secondaryText(this));
         headRoll.setChecked(AppSettings.bool(this, AppSettings.HEAD_ROLL_ENABLED, true));
         root.addView(headRoll);
 
         CheckBox recenter = new CheckBox(this);
         recenter.setText("Recentrar quando o rosto sair do enquadramento");
-        recenter.setTextColor(Color.DKGRAY);
+        recenter.setTextColor(ThemeHelper.secondaryText(this));
         recenter.setChecked(AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true));
         root.addView(recenter);
 
@@ -115,7 +126,7 @@ public final class AdvancedSettingsActivity extends Activity {
         TextView note = new TextView(this);
         note.setText(text);
         note.setTextSize(12);
-        note.setTextColor(Color.DKGRAY);
+        note.setTextColor(ThemeHelper.secondaryText(this));
         note.setPadding(0, dp(8), 0, dp(8));
         root.addView(note);
     }
@@ -124,7 +135,7 @@ public final class AdvancedSettingsActivity extends Activity {
                             String key, String[] values, String fallback) {
         TextView text = new TextView(this);
         text.setText(label);
-        text.setTextColor(Color.rgb(45,40,50));
+        text.setTextColor(ThemeHelper.primaryText(this));
         text.setTextSize(14);
         text.setPadding(0, dp(10), 0, dp(2));
         root.addView(text);
@@ -139,7 +150,10 @@ public final class AdvancedSettingsActivity extends Activity {
         spinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             boolean first = true;
             @Override public void onItemSelected(android.widget.AdapterView<?> p, android.view.View v, int pos, long id) {
-                if (!first) prefs.edit().putString(key, values[pos]).apply();
+                if (!first) {
+                    prefs.edit().putString(key, values[pos]).apply();
+                    notifyConfigChanged();
+                }
                 first = false;
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> p) { }
@@ -149,7 +163,7 @@ public final class AdvancedSettingsActivity extends Activity {
     private void addSeek(LinearLayout root, String label, String key, int min, int max, int fallback, String suffix) {
         TextView value = new TextView(this);
         value.setText(label + ": " + prefs.getInt(key, fallback) + suffix);
-        value.setTextColor(Color.DKGRAY);
+        value.setTextColor(ThemeHelper.secondaryText(this));
         value.setPadding(0, dp(10), 0, 0);
         root.addView(value);
         SeekBar bar = new SeekBar(this);
@@ -162,9 +176,15 @@ public final class AdvancedSettingsActivity extends Activity {
                 prefs.edit().putInt(key,n).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar b) { }
-            @Override public void onStopTrackingTouch(SeekBar b) { }
+            @Override public void onStopTrackingTouch(SeekBar b) { notifyConfigChanged(); }
         });
         root.addView(bar);
+    }
+
+    private void notifyConfigChanged() {
+        Intent update = new Intent(this, OverlayService.class);
+        update.setAction(OverlayService.ACTION_CONFIG);
+        startServiceCompat(update);
     }
 
     private void startServiceCompat(Intent i) {

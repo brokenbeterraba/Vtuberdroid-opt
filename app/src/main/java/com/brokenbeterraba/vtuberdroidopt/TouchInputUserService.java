@@ -34,6 +34,11 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
     private volatile ITouchDebugCallback callback;
     private volatile int displayRotation;
 
+    private static final class TouchSlot {
+        long x, y;
+        boolean hasX, hasY, active;
+    }
+
     private static final class TouchDevice {
         final String path;
         int minX, maxX, minY, maxY;
@@ -95,7 +100,9 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
             long rawX = 0L, rawY = 0L;
             long lastEmitAt = 0L;
             boolean hasX = false, hasY = false;
-            boolean fingerDown = false;
+            boolean fingerDown = false, lastFingerDown = false;
+            int currentSlot = 0;
+            Map<Integer, TouchSlot> slots = new LinkedHashMap<>();
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                 String line;
                 while (isCurrent(token) && (line = reader.readLine()) != null) {
@@ -104,21 +111,57 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
                         String code = event.group(1);
                         String hex = event.group(2);
                         long value = parseHex(hex);
-                        if ("ABS_MT_POSITION_X".equals(code) || "ABS_X".equals(code)) {
-                            rawX = value; hasX = true;
-                        } else if ("ABS_MT_POSITION_Y".equals(code) || "ABS_Y".equals(code)) {
-                            rawY = value; hasY = true;
+                        if ("ABS_MT_SLOT".equals(code)) {
+                            currentSlot = (int) value;
+                            slots.computeIfAbsent(currentSlot, ignored -> new TouchSlot());
                         } else if ("ABS_MT_TRACKING_ID".equals(code)) {
-                            fingerDown = !"ffffffff".equalsIgnoreCase(hex);
+                            TouchSlot slot = slots.computeIfAbsent(currentSlot, ignored -> new TouchSlot());
+                            slot.active = !"ffffffff".equalsIgnoreCase(hex);
+                            if (!slot.active) {
+                                // Keep the last coordinates for a clean touch-up event.
+                                if (currentSlot == 0) fingerDown = false;
+                            }
+                        } else if ("ABS_MT_POSITION_X".equals(code)) {
+                            TouchSlot slot = slots.computeIfAbsent(currentSlot, ignored -> new TouchSlot());
+                            slot.x = value; slot.hasX = true;
+                        } else if ("ABS_MT_POSITION_Y".equals(code)) {
+                            TouchSlot slot = slots.computeIfAbsent(currentSlot, ignored -> new TouchSlot());
+                            slot.y = value; slot.hasY = true;
+                        } else if ("ABS_X".equals(code)) {
+                            rawX = value; hasX = true;
+                        } else if ("ABS_Y".equals(code)) {
+                            rawY = value; hasY = true;
                         } else if ("BTN_TOUCH".equals(code)) {
                             fingerDown = value != 0L;
                         }
                     }
 
-                    if (line.contains("SYN_REPORT") && hasX && hasY) {
+                    if (line.contains("SYN_REPORT")) {
+                        if (device.multiTouch()) {
+                            // Track the first active contact, not whichever finger happened
+                            // to emit the most recent ABS_MT_POSITION event.
+                            TouchSlot primary = null;
+                            for (TouchSlot slot : slots.values()) {
+                                if (slot.active && slot.hasX && slot.hasY) {
+                                    primary = slot;
+                                    break;
+                                }
+                            }
+                            if (primary != null) {
+                                rawX = primary.x; rawY = primary.y;
+                                hasX = hasY = true;
+                                fingerDown = true;
+                            } else {
+                                fingerDown = false;
+                            }
+                        }
+                        if (!hasX || !hasY) continue;
                         long now = SystemClock.elapsedRealtime();
-                        if (now - lastEmitAt < 33L) continue; // cap Binder traffic at about 30 updates/second
+                        // Preserve down/up transitions even when they occur inside the
+                        // normal 30 Hz Binder update interval.
+                        if (now - lastEmitAt < 33L && fingerDown == lastFingerDown) continue;
                         lastEmitAt = now;
+                        lastFingerDown = fingerDown;
                         float nx = normalize(rawX, device.minX, device.maxX);
                         float ny = normalize(rawY, device.minY, device.maxY);
                         float[] rotated = rotate(nx, ny, displayRotation);
@@ -208,6 +251,7 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
     }
 
     private void stopCaptureInternal() {
+        Thread worker;
         synchronized (lock) {
             running = false;
             ++captureGeneration;
@@ -217,9 +261,21 @@ public final class TouchInputUserService extends ITouchDebugService.Stub {
             Process process = captureProcess;
             captureProcess = null;
             if (process != null) process.destroy();
-            Thread worker = captureThread;
+            worker = captureThread;
             captureThread = null;
             if (worker != null && worker != Thread.currentThread()) worker.interrupt();
+        }
+        // Do not launch a replacement getevent reader while the previous reader
+        // still owns the input stream. Never join the current callback thread.
+        if (worker != null && worker != Thread.currentThread()) {
+            try {
+                worker.join(700L);
+                if (worker.isAlive()) {
+                    Log.w(TAG, "Previous touch reader did not stop within 700 ms");
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

@@ -11,10 +11,10 @@ import android.content.ComponentName;
 import android.content.ServiceConnection;
 import android.content.ComponentCallbacks;
 import android.content.res.Configuration;
+import android.hardware.display.DisplayManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
-import android.graphics.Matrix;
 import android.graphics.PixelFormat;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -43,11 +43,14 @@ import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.components.containers.Category;
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
 import com.google.mediapipe.tasks.core.BaseOptions;
+import com.google.mediapipe.tasks.core.Delegate;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.OrientationEventListener;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -59,8 +62,12 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -68,6 +75,7 @@ public final class OverlayService extends Service {
     static final String ACTION_START = "vtuberdroid.START";
     static final String ACTION_STOP = "vtuberdroid.STOP";
     static final String ACTION_SCALE = "vtuberdroid.SCALE";
+    static final String ACTION_RESET_POSITION = "vtuberdroid.RESET_POSITION";
     static final String ACTION_TOUCH = "vtuberdroid.TOUCH";
     static final String ACTION_TOUCH_GAZE = "com.brokenbeterraba.vtuberdroidopt.TOUCH_GAZE";
     static final String ACTION_TOUCH_GAZE_ENABLED = "vtuberdroid.TOUCH_GAZE_ENABLED";
@@ -81,6 +89,12 @@ public final class OverlayService extends Service {
     static final String ACTION_CAMERA = "vtuberdroid.CAMERA";
     static final String ACTION_MIC = "vtuberdroid.MIC";
     static final String ACTION_CONFIG = "vtuberdroid.CONFIG";
+    static final String ACTION_EXPRESSION = "vtuberdroid.EXPRESSION";
+    static final String ACTION_MOTION = "vtuberdroid.MOTION";
+    static final String ACTION_STOP_EXPRESSIONS = "vtuberdroid.STOP_EXPRESSIONS";
+    static final String ACTION_STOP_MOTIONS = "vtuberdroid.STOP_MOTIONS";
+    static final String ACTION_VARIANT = "vtuberdroid.VARIANT";
+    static final String EXTRA_ASSET_PATH = "asset_path";
     static final String EXTRA_MODEL = "model_path";
     static final String EXTRA_SCALE = "scale";
     static final String EXTRA_ENABLED = "enabled";
@@ -93,6 +107,7 @@ public final class OverlayService extends Service {
     private volatile long cameraGeneration;
     private volatile int appliedTextureSide = -1;
     private volatile int appliedTextureBudgetMb = -1;
+    private volatile String appliedCameraConfig = null;
 
     // Face tracking and touch-gaze updates can arrive on different threads.
     // Keep a coherent snapshot and serialize all JNI updates through one lock.
@@ -149,13 +164,20 @@ public final class OverlayService extends Service {
     private native void nativeStop();
     private native void nativeResize(int width, int height);
     private native void nativeSetLipSync(float level);
+    private native void nativeSetLipSyncActive(boolean active);
+    private native void nativePlayExpression(String path);
+    private native void nativePlayMotion(String path);
+    private native void nativeStopExpressions();
+    private native void nativeStopMotions();
+    private native void nativeSetVariant(String path, boolean enabled);
+    private native void nativeSetCacheDirectory(String path);
     private native void nativeSetFaceTracking(boolean enabled, float yaw, float pitch, float roll,
                                               float leftEyeOpen, float rightEyeOpen,
                                               float gazeX, float gazeY, float mouthOpen,
                                               float mouthForm, float browLeft, float browRight,
                                               float eyeSquintLeft, float eyeSquintRight,
                                               float cheekPuff, float smoothing);
-    private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb, int renderFps);
+    private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb, int renderFps, int physicsFps);
 
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
@@ -175,11 +197,19 @@ public final class OverlayService extends Service {
     private boolean portraitPositionSaved, landscapePositionSaved;
     private boolean lastLandscape;
     private ComponentCallbacks orientationCallbacks;
+    private DisplayManager displayManager;
+    private DisplayManager.DisplayListener displayRotationListener;
+    private OrientationEventListener faceOrientationListener;
+    private volatile int deviceOrientationDegrees = -1;
+    private volatile int pendingDeviceOrientationDegrees = -1;
+    private volatile long pendingDeviceOrientationSinceMs;
+    private volatile int lastDisplayRotationDegrees = -1;
 
     private AudioRecord audioRecord;
     private Thread audioThread;
     private volatile boolean micRunning;
 
+    private final Object cameraStopLock = new Object();
     private volatile HandlerThread cameraThread;
     private volatile Handler cameraHandler;
     private volatile HandlerThread faceThread;
@@ -187,11 +217,15 @@ public final class OverlayService extends Service {
     private volatile FaceLandmarker faceLandmarker;
     private volatile CameraDevice cameraDevice;
     private volatile CameraCaptureSession cameraSession;
+    private volatile CountDownLatch cameraSessionClosedLatch;
+    private volatile boolean cameraSessionCreatePending;
     private volatile ImageReader imageReader;
     private volatile long lastFaceTimestamp;
     private volatile long lastCameraFrameTimestamp;
     private volatile long lastFaceResultTimestamp;
     private volatile long lastInferenceCompletedTimestamp;
+    private volatile long faceTrackerStartupTimestampMs;
+    private static final long FACE_TRACKER_STARTUP_GRACE_MS = 60_000L;
     private volatile String faceLandmarkerInitError;
     private volatile boolean cameraDesiredEnabled;
     private volatile boolean cameraRestartPending;
@@ -202,6 +236,10 @@ public final class OverlayService extends Service {
     private final AtomicLong inferenceFrameCount = new AtomicLong();
     private final AtomicLong droppedCameraFrameCount = new AtomicLong();
     private volatile long lastInferenceDurationMs;
+    private volatile long lastFrameConversionDurationMs;
+    private volatile int lastCameraFrameWidth, lastCameraFrameHeight;
+    private volatile int lastInferenceFrameWidth, lastInferenceFrameHeight;
+    private volatile double measuredCameraFps, measuredInferenceFps, measuredDropPercent;
     private long lastDiagnosticsWallMs;
     private long lastDiagnosticsCpuMs;
     private long lastDiagnosticsCameraFrames;
@@ -222,6 +260,12 @@ public final class OverlayService extends Service {
                     : 1000.0 * (cameraNow - lastDiagnosticsCameraFrames) / wallDelta;
             double inferenceFps = wallDelta <= 0L ? 0.0
                     : 1000.0 * (inferenceNow - lastDiagnosticsInferenceFrames) / wallDelta;
+            long cameraDelta = cameraNow - lastDiagnosticsCameraFrames;
+            long droppedDelta = droppedNow - lastDiagnosticsDroppedFrames;
+            double dropPercent = cameraDelta <= 0L ? 0.0 : 100.0 * droppedDelta / cameraDelta;
+            measuredCameraFps = cameraFps;
+            measuredInferenceFps = inferenceFps;
+            measuredDropPercent = dropPercent;
             lastDiagnosticsWallMs = wall;
             lastDiagnosticsCpuMs = cpu;
             lastDiagnosticsCameraFrames = cameraNow;
@@ -230,11 +274,13 @@ public final class OverlayService extends Service {
             Runtime runtime = Runtime.getRuntime();
             long javaUsed = runtime.totalMemory() - runtime.freeMemory();
             VtuberLog.i("RuntimeDiag", String.format(java.util.Locale.US,
-                    "pss=%dKB nativeHeap=%dMB javaHeap=%d/%dMB cpu=%.1f%% threads=%d cameraFrames=%d inferenceFrames=%d droppedFrames=%d cameraFPS=%.2f inferenceFPS=%.2f lastInference=%dms",
+                    "pss=%dKB nativeHeap=%dMB javaHeap=%d/%dMB cpu=%.1f%% threads=%d cameraFrames=%d inferenceFrames=%d droppedFrames=%d dropPercent=%.1f cameraFPS=%.2f inferenceFPS=%.2f cameraSize=%dx%d inferenceSize=%dx%d convert=%dms inference=%dms delegate=%s",
                     Debug.getPss(), Debug.getNativeHeapAllocatedSize() / (1024L * 1024L),
                     javaUsed / (1024L * 1024L), runtime.maxMemory() / (1024L * 1024L),
                     cpuPercent, Thread.activeCount(), cameraNow, inferenceNow, droppedNow,
-                    cameraFps, inferenceFps, lastInferenceDurationMs));
+                    dropPercent, cameraFps, inferenceFps, lastCameraFrameWidth, lastCameraFrameHeight,
+                    lastInferenceFrameWidth, lastInferenceFrameHeight, lastFrameConversionDurationMs,
+                    lastInferenceDurationMs, faceLandmarkerGpuActive ? "GPU" : "CPU"));
             diagnosticsHandler.postDelayed(this, 15000L);
         }
     };
@@ -254,6 +300,14 @@ public final class OverlayService extends Service {
                 publishCameraStatus("STALLED", "Câmera aberta, mas sem quadros há "
                         + (frameAge == Long.MAX_VALUE ? "mais de 4" : (frameAge / 1000)) + " s.");
                 scheduleCameraRecovery("Fluxo de quadros da câmera parou");
+            } else if (lastInferenceCompletedTimestamp == 0L
+                    && FaceTrackStartupGate.shouldWaitForFirstInference(
+                            faceTrackerStartupTimestampMs, now, FACE_TRACKER_STARTUP_GRACE_MS)) {
+                // First model initialization/inference can take several seconds on
+                // older GPUs. Do not repeatedly destroy the VIDEO task during startup.
+                publishCameraStatus("TRACKER_INITIALIZING", faceLandmarker == null
+                        ? "Carregando o modelo facial e inicializando o acelerador…"
+                        : "Modelo carregado; aguardando a primeira inferência facial…");
             } else if (inferenceAge > 8000L) {
                 publishCameraStatus("TRACKER_STALLED", "A câmera recebe quadros, mas o FaceLandmarker não conclui inferências.");
                 scheduleCameraRecovery("Inferência facial sem resposta");
@@ -261,10 +315,12 @@ public final class OverlayService extends Service {
                 publishCameraStatus("NO_FACE", "Inferência ativa; nenhum rosto reconhecido. Ajuste luz e enquadramento.");
                 cameraRecoveryAttempts = 0;
             } else {
-                publishCameraStatus("OK", "Câmera + MediaPipe + rosto OK; JNI="
-                        + (nativeLoaded ? "pronto" : "indisponível")
-                        + "; overlay=" + overlayAdded
-                        + "; render=" + (renderThread != null && renderThread.isAlive()));
+                publishCameraStatus("OK", String.format(java.util.Locale.US,
+                        "Câmera + MediaPipe + rosto OK; captura=%.1ffps; rastreio=%.1ffps; descartes=%.0f%%; delegate=%s; JNI=%s; overlay=%s; render=%s",
+                        measuredCameraFps, measuredInferenceFps, measuredDropPercent,
+                        faceLandmarkerGpuActive ? "GPU" : "CPU",
+                        nativeLoaded ? "pronto" : "indisponível", overlayAdded,
+                        renderThread != null && renderThread.isAlive()));
                 cameraRecoveryAttempts = 0;
             }
             cameraHealthHandler.postDelayed(this, 2000L);
@@ -274,26 +330,39 @@ public final class OverlayService extends Service {
     private long lastFaceDiagnosticsTimestamp;
     private long lastRecenterTimestamp;
     private boolean faceBaselineReady;
+    private boolean faceTrackingLost;
+    private long faceLostAtMs;
+    private volatile boolean faceLandmarkerGpuActive;
+    private volatile boolean faceLandmarkerGpuUnavailable;
     private float faceBaseYaw, faceBasePitch, faceBaseRoll;
     // Accessed only by the serialized FaceLandmarker worker.
     private final Map<String, Float> neutralBlendshapeBaseline = new HashMap<>();
     private int neutralCalibrationFrames;
+    private int neutralCalibrationAttempts;
     private boolean expressionBaselineReady;
     private int cameraSensorOrientation;
     private int lastCameraRotation;
+    // Diagnostic only: ImageProcessingOptions applies the per-frame rotation.
+    // The temporal VIDEO tracker and calibration must survive device rotation.
+    private int lastInferenceRotation = -1;
 
     private static final int EXPRESSION_NEUTRAL_FRAMES = 18;
-    private static final int POSE_NEUTRAL_FRAMES = 18;
+    private static final int POSE_NEUTRAL_FRAMES = 8;
     private static final int MAX_CAMERA_RECOVERY_ATTEMPTS = 2;
 
     private static final class CameraStop {
         final HandlerThread cameraThread;
         final HandlerThread faceThread;
         final Handler faceHandler;
-        CameraStop(HandlerThread cameraThread, HandlerThread faceThread, Handler faceHandler) {
+        final ImageReader imageReader;
+        final CountDownLatch cameraSessionClosedLatch;
+        CameraStop(HandlerThread cameraThread, HandlerThread faceThread, Handler faceHandler,
+                   ImageReader imageReader, CountDownLatch cameraSessionClosedLatch) {
             this.cameraThread = cameraThread;
             this.faceThread = faceThread;
             this.faceHandler = faceHandler;
+            this.imageReader = imageReader;
+            this.cameraSessionClosedLatch = cameraSessionClosedLatch;
         }
     }
 
@@ -383,11 +452,26 @@ public final class OverlayService extends Service {
         cameraRestartPending = true;
         publishCameraStatus("RESTARTING", reason + ". Encerrando a sessão antiga antes de abrir outra.");
         Thread teardown = new Thread(() -> {
-            stopCameraCapture();
-            new Handler(Looper.getMainLooper()).post(() -> {
-                cameraRestartPending = false;
-                if (cameraDesiredEnabled) startCameraCapture();
-            });
+            long startedAt = SystemClock.elapsedRealtime();
+            try {
+                stopCameraCapture();
+            } catch (Throwable error) {
+                VtuberLog.e("Camera", "Camera teardown failed during orientation/config restart", error);
+            } finally {
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    cameraRestartPending = false;
+                    if (cameraDesiredEnabled) {
+                        try {
+                            startCameraCapture();
+                            VtuberLog.i("CameraOrientation", "Camera restart path completed in "
+                                    + (SystemClock.elapsedRealtime() - startedAt) + " ms");
+                        } catch (Throwable error) {
+                            VtuberLog.e("Camera", "Camera reopen failed after teardown", error);
+                            scheduleCameraRecovery("Falha ao reabrir a câmera após mudança de orientação");
+                        }
+                    }
+                });
+            }
         }, "vt-camera-restart");
         teardown.setPriority(Thread.NORM_PRIORITY);
         teardown.start();
@@ -437,10 +521,34 @@ public final class OverlayService extends Service {
             VtuberLog.e("OverlayService", "Could not load vtuberdroid_bridge", error);
         }
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        lastDisplayRotationDegrees = getDisplayRotationDegrees();
+        if (displayManager != null) {
+            displayRotationListener = new DisplayManager.DisplayListener() {
+                @Override public void onDisplayAdded(int displayId) { }
+                @Override public void onDisplayRemoved(int displayId) { }
+                @Override public void onDisplayChanged(int displayId) {
+                    if (displayId == android.view.Display.DEFAULT_DISPLAY) {
+                        handleDisplayRotationChanged("DisplayManager callback");
+                    }
+                }
+            };
+            displayManager.registerDisplayListener(displayRotationListener,
+                    new Handler(Looper.getMainLooper()));
+            VtuberLog.i("CameraOrientation", "DisplayManager listener registered; rotation="
+                    + lastDisplayRotationDegrees + " degrees");
+        }
+        faceOrientationListener = new OrientationEventListener(this) {
+            @Override public void onOrientationChanged(int orientation) {
+                if (orientation == ORIENTATION_UNKNOWN) return;
+                updateStablePhysicalOrientation(orientation);
+            }
+        };
         lastLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         orientationCallbacks = new ComponentCallbacks() {
             @Override public void onConfigurationChanged(Configuration configuration) {
                 applyOrientationLayout(configuration.orientation == Configuration.ORIENTATION_LANDSCAPE);
+                handleDisplayRotationChanged("configuration callback");
                 if (touchCaptureRequested && touchInputService != null) startRemoteTouchCapture();
             }
             @Override public void onLowMemory() { }
@@ -562,12 +670,53 @@ public final class OverlayService extends Service {
             poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
             neutralBlendshapeBaseline.clear();
             neutralCalibrationFrames = 0;
+            neutralCalibrationAttempts = 0;
             expressionBaselineReady = false;
             publishCameraStatus("CALIBRATING", "Olhe para a câmera com expressão neutra por aproximadamente 1 segundo.");
         } else if (ACTION_SCALE.equals(action)) {
             scale = Math.max(0.5f, Math.min(2.0f,
                     intent.getFloatExtra(EXTRA_SCALE, 1.0f)));
-            updateOverlaySize();
+            if (windowParams != null) {
+                saveOverlayPlacement();
+                updateOverlaySize();
+            } else {
+                getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE).edit()
+                        .putFloat("scale", scale).apply();
+                if (renderThread == null && cameraThread == null && !micRunning) {
+                    stopForeground(true);
+                    stopSelf();
+                    return START_NOT_STICKY;
+                }
+            }
+        } else if (ACTION_RESET_POSITION.equals(action)) {
+            scale = 1.0f;
+            portraitX = dp(24);
+            portraitY = dp(120);
+            portraitPositionSaved = true;
+            landscapeX = dp(24);
+            landscapeY = dp(24);
+            landscapePositionSaved = true;
+            if (windowParams != null) {
+                windowParams.x = lastLandscape ? landscapeX : portraitX;
+                windowParams.y = lastLandscape ? landscapeY : portraitY;
+                saveOverlayPlacement();
+                updateOverlaySize();
+            } else {
+                getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE).edit()
+                        .putInt("x", lastLandscape ? landscapeX : portraitX)
+                        .putInt("y", lastLandscape ? landscapeY : portraitY)
+                        .putFloat("scale", 1.0f)
+                        .putInt("portrait_x", portraitX).putInt("portrait_y", portraitY)
+                        .putBoolean("portrait_saved", true)
+                        .putInt("landscape_x", landscapeX).putInt("landscape_y", landscapeY)
+                        .putBoolean("landscape_saved", true)
+                        .apply();
+                if (renderThread == null && cameraThread == null && !micRunning) {
+                    stopForeground(true);
+                    stopSelf();
+                    return START_NOT_STICKY;
+                }
+            }
         } else if (ACTION_TOUCH.equals(action)) {
             touchThrough = intent.getBooleanExtra(EXTRA_ENABLED, false);
             updateTouchFlags();
@@ -585,26 +734,80 @@ public final class OverlayService extends Service {
             selectedModelPath = intent.getStringExtra(EXTRA_MODEL);
             ensureOverlay();
             restartRenderEngine();
+        } else if (ACTION_EXPRESSION.equals(action)) {
+            String path = intent.getStringExtra(EXTRA_ASSET_PATH);
+            if (nativeLoaded && path != null && isAssetInsideActiveModel(path)) {
+                // Rust keeps this command queued until the render loop consumes it,
+                // including when the user selects an expression just before startup.
+                nativePlayExpression(path);
+                VtuberLog.i("ModelAnimation", "Expression queued: " + path);
+            } else {
+                VtuberLog.w("ModelAnimation", "Expression request ignored: overlay renderer is not running");
+            }
+        } else if (ACTION_VARIANT.equals(action)) {
+            String path = intent.getStringExtra(EXTRA_ASSET_PATH);
+            boolean enabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
+            if (nativeLoaded && path != null && isAssetInsideActiveModel(path)) {
+                persistVariantState(path, enabled);
+                nativeSetVariant(path, enabled);
+                VtuberLog.i("ModelVariant", (enabled ? "Enabled: " : "Disabled: ") + path);
+            } else {
+                VtuberLog.w("ModelVariant", "Variant request ignored: engine or model asset unavailable");
+            }
+        } else if (ACTION_MOTION.equals(action)) {
+            String path = intent.getStringExtra(EXTRA_ASSET_PATH);
+            if (nativeLoaded && path != null && isAssetInsideActiveModel(path)) {
+                // Motions use the same deferred command queue as expressions.
+                nativePlayMotion(path);
+                VtuberLog.i("ModelAnimation", "Motion queued: " + path);
+            } else {
+                VtuberLog.w("ModelAnimation", "Motion request ignored: overlay renderer is not running");
+            }
+        } else if (ACTION_STOP_EXPRESSIONS.equals(action)) {
+            if (nativeLoaded) {
+                // The native engine queues stop commands until the next frame.
+                // Do not drop a user action merely because the SurfaceView/render
+                // thread has not started yet.
+                nativeStopExpressions();
+                VtuberLog.i("ModelAnimation", "Stop-expressions command queued");
+            } else {
+                VtuberLog.w("ModelAnimation", "Stop-expressions ignored: native engine unavailable");
+            }
+        } else if (ACTION_STOP_MOTIONS.equals(action)) {
+            if (nativeLoaded) {
+                nativeStopMotions();
+                VtuberLog.i("ModelAnimation", "Stop-motions command queued");
+            } else {
+                VtuberLog.w("ModelAnimation", "Stop-motions ignored: native engine unavailable");
+            }
         } else if (ACTION_CAMERA.equals(action)) {
             cameraDesiredEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
             AppSettings.prefs(this).edit().putBoolean(AppSettings.CAMERA_ENABLED, cameraDesiredEnabled).apply();
-            if (cameraDesiredEnabled) requestCameraRestart("Reinício solicitado pelo usuário", true);
-            else new Thread(this::stopCameraCapture, "vt-camera-stop").start();
+            if (cameraDesiredEnabled) {
+                requestCameraRestart("Reinício solicitado pelo usuário", true);
+            } else {
+                if (faceOrientationListener != null) faceOrientationListener.disable();
+                pendingDeviceOrientationDegrees = -1;
+                pendingDeviceOrientationSinceMs = 0L;
+                new Thread(this::stopCameraCapture, "vt-camera-stop").start();
+            }
         } else if (ACTION_MIC.equals(action)) {
             boolean enabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
             AppSettings.prefs(this).edit().putBoolean(AppSettings.MIC_ENABLED, enabled).apply();
             if (enabled) startMicrophone();
             else stopMicrophone();
+            synchronized (faceTrackingLock) { publishFaceTrackingLocked(); }
         } else if (ACTION_CONFIG.equals(action)) {
             boolean wasCameraRunning = cameraThread != null || faceThread != null
                     || cameraDevice != null || cameraSession != null;
-            if (wasCameraRunning && cameraDesiredEnabled) {
-                requestCameraRestart("Configuração de câmera alterada", true);
+            boolean cameraConfigChanged = !currentCameraConfigKey().equals(appliedCameraConfig);
+            if (wasCameraRunning && cameraDesiredEnabled && cameraConfigChanged) {
+                requestCameraRestart("Resolução, FPS ou câmera alterados", true);
             }
             if (nativeLoaded) {
                 int newTextureSide = AppSettings.textureSide(this);
                 int newTextureBudget = AppSettings.textureBudget(this);
-                nativeSetTextureConfig(newTextureSide, newTextureBudget, AppSettings.renderFps(this));
+                nativeSetTextureConfig(newTextureSide, newTextureBudget, AppSettings.renderFps(this), AppSettings.physicsFps(this));
                 boolean texturesChanged = newTextureSide != appliedTextureSide
                         || newTextureBudget != appliedTextureBudgetMb;
                 // Camera/FPS/sensitivity changes do not require tearing down Live2D.
@@ -619,6 +822,19 @@ public final class OverlayService extends Service {
             }
         }
         return START_STICKY;
+    }
+
+    private boolean isAssetInsideActiveModel(String assetPath) {
+        if (selectedModelPath == null || selectedModelPath.isEmpty()) return false;
+        try {
+            java.io.File model = new java.io.File(selectedModelPath).getCanonicalFile();
+            java.io.File root = model.getParentFile();
+            java.io.File asset = new java.io.File(assetPath).getCanonicalFile();
+            return root != null && asset.toPath().startsWith(root.toPath());
+        } catch (java.io.IOException error) {
+            VtuberLog.w("ModelAnimation", "Could not validate animation path: " + error);
+            return false;
+        }
     }
 
     private void ensureOverlay() {
@@ -662,17 +878,35 @@ public final class OverlayService extends Service {
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
         int viewFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
         if (touchThrough) viewFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
 
         boolean initialLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        lastLandscape = initialLandscape;
         windowParams = new WindowManager.LayoutParams(
                 Math.max(dp(120), (int) (dp(initialLandscape ? 260 : 220) * scale)),
                 Math.max(dp(140), (int) (dp(initialLandscape ? 220 : 260) * scale)),
                 type, viewFlags, PixelFormat.TRANSLUCENT);
         windowParams.gravity = Gravity.TOP | Gravity.START;
-        windowParams.x = dp(24);
-        windowParams.y = dp(120);
+        android.content.SharedPreferences placement = getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE);
+        scale = placement.getFloat("scale", scale);
+        portraitX = placement.getInt("portrait_x", -1);
+        portraitY = placement.getInt("portrait_y", -1);
+        portraitPositionSaved = placement.getBoolean("portrait_saved", portraitX != -1 || portraitY != -1);
+        landscapeX = placement.getInt("landscape_x", -1);
+        landscapeY = placement.getInt("landscape_y", -1);
+        landscapePositionSaved = placement.getBoolean("landscape_saved", landscapeX != -1 || landscapeY != -1);
+        boolean activePositionSaved = initialLandscape ? landscapePositionSaved : portraitPositionSaved;
+        if (activePositionSaved) {
+            windowParams.x = initialLandscape ? landscapeX : portraitX;
+            windowParams.y = initialLandscape ? landscapeY : portraitY;
+        } else {
+            // Migrate the previous single-position preference on first run after upgrade.
+            windowParams.x = placement.getInt("x", dp(24));
+            windowParams.y = placement.getInt("y", dp(120));
+        }
+        updateOverlaySize();
 
         try {
             windowManager.addView(surfaceView, windowParams);
@@ -686,6 +920,40 @@ public final class OverlayService extends Service {
             surfaceView = null;
             surfaceCallback = null;
             windowParams = null;
+        }
+    }
+
+    private String selectedModelPreferenceKey() {
+        if (selectedModelPath == null) return "";
+        try { return new java.io.File(selectedModelPath).getCanonicalPath(); }
+        catch (java.io.IOException ignored) { return new java.io.File(selectedModelPath).getAbsolutePath(); }
+    }
+
+    private void persistVariantState(String path, boolean enabled) {
+        String key = selectedModelPreferenceKey();
+        if (key.isEmpty()) return;
+        android.content.SharedPreferences preferences =
+                getSharedPreferences("vtuberdroid_variants", MODE_PRIVATE);
+        Set<String> selected = new HashSet<>(preferences.getStringSet(key, Collections.emptySet()));
+        if (enabled) selected.add(path); else selected.remove(path);
+        preferences.edit().putStringSet(key, selected).apply();
+    }
+
+    private void restoreSavedModelVariants() {
+        String key = selectedModelPreferenceKey();
+        if (key.isEmpty()) return;
+        Set<String> selected = new HashSet<>(getSharedPreferences("vtuberdroid_variants", MODE_PRIVATE)
+                .getStringSet(key, Collections.emptySet()));
+        for (String path : selected) {
+            if (isAssetInsideActiveModel(path)) nativeSetVariant(path, true);
+            else VtuberLog.w("ModelVariant", "Saved variant skipped because it is outside the selected model: " + path);
+        }
+        String expressionKey = key + ":face_expression";
+        String savedFaceExpression = getSharedPreferences("vtuberdroid_models", MODE_PRIVATE)
+                .getString(expressionKey, null);
+        if (savedFaceExpression != null && isAssetInsideActiveModel(savedFaceExpression)) {
+            nativePlayExpression(savedFaceExpression);
+            VtuberLog.i("ModelAnimation", "Restored saved facial expression: " + savedFaceExpression);
         }
     }
 
@@ -715,7 +983,9 @@ public final class OverlayService extends Service {
         if (nativeLoaded) {
             appliedTextureSide = AppSettings.textureSide(this);
             appliedTextureBudgetMb = AppSettings.textureBudget(this);
-            nativeSetTextureConfig(appliedTextureSide, appliedTextureBudgetMb, AppSettings.renderFps(this));
+            nativeSetTextureConfig(appliedTextureSide, appliedTextureBudgetMb, AppSettings.renderFps(this), AppSettings.physicsFps(this));
+            nativeSetCacheDirectory(getCacheDir().getAbsolutePath());
+            restoreSavedModelVariants();
         }
         renderThread = new Thread(() -> {
             VtuberLog.i("Renderer", "Starting OpenGL ES renderer for " + modelPath
@@ -776,15 +1046,55 @@ public final class OverlayService extends Service {
                 try { windowManager.updateViewLayout(surfaceView, windowParams); }
                 catch (RuntimeException ignored) { }
                 return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                saveOverlayPlacement();
+                return true;
             default:
                 return true;
         }
     }
 
+    private void saveOverlayPlacement() {
+        if (windowParams == null) return;
+        android.content.SharedPreferences.Editor editor =
+                getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE).edit()
+                        .putInt("x", windowParams.x)
+                        .putInt("y", windowParams.y)
+                        .putFloat("scale", scale);
+        if (lastLandscape) {
+            landscapeX = windowParams.x;
+            landscapeY = windowParams.y;
+            landscapePositionSaved = true;
+            editor.putInt("landscape_x", landscapeX).putInt("landscape_y", landscapeY)
+                    .putBoolean("landscape_saved", true);
+        } else {
+            portraitX = windowParams.x;
+            portraitY = windowParams.y;
+            portraitPositionSaved = true;
+            editor.putInt("portrait_x", portraitX).putInt("portrait_y", portraitY)
+                    .putBoolean("portrait_saved", true);
+        }
+        // Keep both orientations in storage; this also makes "reset position"
+        // persist the inactive orientation instead of only the currently visible one.
+        editor.putInt("portrait_x", portraitX).putInt("portrait_y", portraitY)
+                .putBoolean("portrait_saved", portraitPositionSaved)
+                .putInt("landscape_x", landscapeX).putInt("landscape_y", landscapeY)
+                .putBoolean("landscape_saved", landscapePositionSaved);
+        editor.apply();
+    }
+
     private void updateTouchFlags() {
         if (surfaceView == null || windowParams == null) return;
-        if (touchThrough) windowParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        else windowParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        if (touchThrough) {
+            windowParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            // Android 12+ blocks touch-through from opaque application overlays.
+            // Stay at the documented maximum obscuring opacity while pass-through is enabled.
+            windowParams.alpha = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? 0.8f : 1.0f;
+        } else {
+            windowParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            windowParams.alpha = 1.0f;
+        }
         try { windowManager.updateViewLayout(surfaceView, windowParams); }
         catch (RuntimeException ignored) { }
     }
@@ -799,7 +1109,9 @@ public final class OverlayService extends Service {
     }
 
     private void applyOrientationLayout(boolean landscape) {
-        if (surfaceView == null || windowParams == null || !overlayAdded) return;
+        if (surfaceView == null || windowParams == null || !overlayAdded || landscape == lastLandscape) return;
+        // Persist the outgoing orientation before switching to its counterpart.
+        saveOverlayPlacement();
         if (lastLandscape) {
             landscapeX = windowParams.x;
             landscapeY = windowParams.y;
@@ -818,6 +1130,9 @@ public final class OverlayService extends Service {
         } else if (!landscape && portraitPositionSaved) {
             windowParams.x = portraitX;
             windowParams.y = portraitY;
+        } else {
+            windowParams.x = dp(24);
+            windowParams.y = dp(landscape ? 24 : 120);
         }
         android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
         windowManager.getDefaultDisplay().getRealMetrics(metrics);
@@ -832,7 +1147,7 @@ public final class OverlayService extends Service {
             windowParams.y = dp(landscape ? 24 : 120);
             VtuberLog.i("Overlay", "Overlay was fully outside after rotation; restored to visible position");
         }
-        try { windowManager.updateViewLayout(surfaceView, windowParams); }
+        try { windowManager.updateViewLayout(surfaceView, windowParams); saveOverlayPlacement(); }
         catch (RuntimeException error) { VtuberLog.w("Overlay", "Orientation layout update failed: " + error); }
     }
 
@@ -860,26 +1175,50 @@ public final class OverlayService extends Service {
             audioRecord = null;
             return;
         }
+        if (nativeLoaded) nativeSetLipSyncActive(true);
+        synchronized (faceTrackingLock) { publishFaceTrackingLocked(); }
 
         audioThread = new Thread(() -> {
             short[] samples = new short[1024];
             float smoothed = 0.0f;
-            while (micRunning && !Thread.currentThread().isInterrupted()) {
-                int count;
-                try { count = recorder.read(samples, 0, samples.length); }
-                catch (IllegalStateException error) { break; }
-                if (count <= 0) continue;
+            try {
+                while (micRunning && !Thread.currentThread().isInterrupted()) {
+                    int count;
+                    try { count = recorder.read(samples, 0, samples.length); }
+                    catch (IllegalStateException error) { break; }
+                    if (count < 0) {
+                        VtuberLog.w("Microphone", "AudioRecord read failed with code=" + count);
+                        break;
+                    }
+                    if (count == 0) continue;
                 double sum = 0.0;
                 for (int i = 0; i < count; i++) {
                     double value = samples[i] / 32768.0;
                     sum += value * value;
                 }
                 float rms = (float) Math.sqrt(sum / count);
-                float target = Math.max(0.0f, Math.min(1.0f, (rms - 0.008f) * 16.0f));
+                float noiseGate = AppSettings.integer(this, AppSettings.MIC_NOISE_GATE, 8) / 1000.0f;
+                float micGain = 16.0f * AppSettings.integer(this, AppSettings.MIC_LIPSYNC_SENSITIVITY, 100) / 100.0f;
+                float target = Math.max(0.0f, Math.min(1.0f, (rms - noiseGate) * micGain));
                 smoothed += (target - smoothed) * 0.35f;
-                if (nativeLoaded) nativeSetLipSync(smoothed);
+                    if (nativeLoaded) nativeSetLipSync(smoothed);
+                }
+            } finally {
+                boolean failedWhileRunning = micRunning;
+                micRunning = false;
+                if (failedWhileRunning) {
+                    if (audioRecord == recorder) audioRecord = null;
+                    if (audioThread == Thread.currentThread()) audioThread = null;
+                    try { recorder.stop(); } catch (RuntimeException ignored) { }
+                    try { recorder.release(); } catch (RuntimeException ignored) { }
+                    VtuberLog.w("Microphone", "Audio capture ended unexpectedly; resources released");
+                }
+                if (nativeLoaded) {
+                    nativeSetLipSync(0.0f);
+                    nativeSetLipSyncActive(false);
+                }
+                synchronized (faceTrackingLock) { publishFaceTrackingLocked(); }
             }
-            if (nativeLoaded) nativeSetLipSync(0.0f);
         }, "vt-mic");
         audioThread.setPriority(Thread.NORM_PRIORITY - 1);
         audioThread.start();
@@ -899,7 +1238,20 @@ public final class OverlayService extends Service {
             catch (InterruptedException error) { Thread.currentThread().interrupt(); }
         }
         if (recorder != null) recorder.release();
-        if (nativeLoaded) nativeSetLipSync(0.0f);
+        if (nativeLoaded) {
+            nativeSetLipSync(0.0f);
+            nativeSetLipSyncActive(false);
+        }
+        synchronized (faceTrackingLock) { publishFaceTrackingLocked(); }
+    }
+
+    private String currentCameraConfigKey() {
+        return AppSettings.string(this, AppSettings.CAMERA_FACING, "front") + "|"
+                + AppSettings.string(this, AppSettings.CAMERA_SIZE, "640x480") + "|"
+                + AppSettings.cameraFps(this) + "|"
+                + AppSettings.integer(this, AppSettings.FACE_DETECTION_CONFIDENCE, 40) + "|"
+                + AppSettings.integer(this, AppSettings.FACE_PRESENCE_CONFIDENCE, 40) + "|"
+                + AppSettings.integer(this, AppSettings.FACE_TRACKING_CONFIDENCE, 35);
     }
 
     private synchronized void startCameraCapture() {
@@ -921,10 +1273,17 @@ public final class OverlayService extends Service {
             return;
         }
 
+        if (faceOrientationListener != null && faceOrientationListener.canDetectOrientation()) {
+            faceOrientationListener.enable();
+        }
         final long token = ++cameraGeneration;
+        lastCameraRotation = -1;
+        lastInferenceRotation = -1;
         lastCameraFrameTimestamp = 0L;
         lastFaceResultTimestamp = 0L;
         lastInferenceCompletedTimestamp = 0L;
+        faceTrackerStartupTimestampMs = SystemClock.elapsedRealtime();
+        faceLandmarker = null;
         faceLandmarkerInitError = null;
         poseCalibrationFrames = 0;
         poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
@@ -981,11 +1340,21 @@ public final class OverlayService extends Service {
                 stopCameraCaptureForGeneration(token);
                 return;
             }
-            final int wantedWidth = Math.min(640, AppSettings.cameraWidth(this));
-            final int wantedHeight = Math.min(480, AppSettings.cameraHeight(this));
+            // Include high-resolution YUV modes (often 4K) when the camera exposes
+            // them separately from its normal real-time stream sizes.
+            java.util.ArrayList<Size> supportedSizes = new java.util.ArrayList<>(Arrays.asList(sizes));
+            Size[] highResolutionSizes = map.getHighResolutionOutputSizes(
+                    android.graphics.ImageFormat.YUV_420_888);
+            if (highResolutionSizes != null) {
+                for (Size highResolution : highResolutionSizes) {
+                    if (!supportedSizes.contains(highResolution)) supportedSizes.add(highResolution);
+                }
+            }
+            final int wantedWidth = AppSettings.cameraWidth(this);
+            final int wantedHeight = AppSettings.cameraHeight(this);
             final double targetAspect = (double) wantedWidth / wantedHeight;
             final double targetArea = (double) wantedWidth * wantedHeight;
-            final Size chosen = Collections.min(Arrays.asList(sizes), Comparator.comparingDouble(size -> {
+            final Size chosen = Collections.min(supportedSizes, Comparator.comparingDouble(size -> {
                 double aspectDifference = Math.abs((double) size.getWidth()
                         / Math.max(1, size.getHeight()) - targetAspect);
                 double areaRatio = (double) size.getWidth() * size.getHeight() / targetArea;
@@ -996,29 +1365,23 @@ public final class OverlayService extends Service {
             }));
             Integer sensor = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
             cameraSensorOrientation = sensor == null ? 0 : sensor;
+            final Range<Integer> selectedFpsRange = chooseFps(characteristics, map, chosen);
+            appliedCameraConfig = currentCameraConfigKey();
             VtuberLog.i("Camera", "Selected " + wantedFacing + " camera " + cameraId + " stream "
                     + chosen.getWidth() + "x" + chosen.getHeight()
-                    + ", target FPS=" + AppSettings.cameraFps(this)
-                    + ", AE range=" + chooseFps(characteristics));
+                    + ", requested FPS=" + AppSettings.cameraFps(this)
+                    + ", effective AE range=" + selectedFpsRange);
 
             final ImageReader reader = ImageReader.newInstance(
                     chosen.getWidth(), chosen.getHeight(),
-                    android.graphics.ImageFormat.YUV_420_888, 3);
+                    android.graphics.ImageFormat.YUV_420_888, 2);
             imageReader = reader;
             final AtomicBoolean faceFrameInFlight = new AtomicBoolean(false);
-            FaceLandmarker.FaceLandmarkerOptions faceOptions =
-                    FaceLandmarker.FaceLandmarkerOptions.builder()
-                            .setBaseOptions(BaseOptions.builder()
-                                    .setModelAssetPath("face_landmarker.task")
-                                    .build())
-                            .setRunningMode(RunningMode.VIDEO)
-                            .setNumFaces(1)
-                            .setMinFaceDetectionConfidence(AppSettings.faceDetectionConfidence(this))
-                            .setMinFacePresenceConfidence(AppSettings.facePresenceConfidence(this))
-                            .setMinTrackingConfidence(AppSettings.faceTrackingConfidence(this))
-                            .setOutputFaceBlendshapes(true)
-                            .setOutputFacialTransformationMatrixes(true)
-                            .build();
+            final CameraFrameBuffer frameBuffer = new CameraFrameBuffer();
+            // Prefer GPU inference where supported, but keep a CPU options set
+            // ready so older/quirky Android drivers never prevent face tracking.
+            final FaceLandmarker.FaceLandmarkerOptions gpuFaceOptions = buildFaceLandmarkerOptions(true);
+            final FaceLandmarker.FaceLandmarkerOptions cpuFaceOptions = buildFaceLandmarkerOptions(false);
 
             // Camera2 only copies frames. MediaPipe runs on its own serialized
             // worker so stop/reconfigure cannot close a task during inference.
@@ -1030,7 +1393,7 @@ public final class OverlayService extends Service {
             inferenceHandler.post(() -> {
                 FaceLandmarker created = null;
                 try {
-                    created = FaceLandmarker.createFromOptions(this, faceOptions);
+                    created = createFaceLandmarkerWithFallback(gpuFaceOptions, cpuFaceOptions);
                     if (!isCameraGenerationCurrent(token, ownerThread, reader)) {
                         created.close();
                         return;
@@ -1044,12 +1407,20 @@ public final class OverlayService extends Service {
                     faceBaseYaw = faceBasePitch = faceBaseRoll = 0.0f;
                     neutralBlendshapeBaseline.clear();
                     neutralCalibrationFrames = 0;
+                    neutralCalibrationAttempts = 0;
                     expressionBaselineReady = false;
                     lastFaceTimestamp = 0L;
                     lastFaceInferenceTimestamp = 0L;
                     lastFaceDiagnosticsTimestamp = 0L;
+                    // The task is new for every camera session; do not recreate it
+                    // again on the first frame just because the prior session used
+                    // a different rotation.
+                    lastInferenceRotation = -1;
                     lastRecenterTimestamp = System.currentTimeMillis();
-                    VtuberLog.i("FaceTrack", "FaceLandmarker initialized on dedicated inference worker");
+                    faceTrackingLost = false;
+                    faceLostAtMs = 0L;
+                    VtuberLog.i("FaceTrack", "FaceLandmarker initialized on dedicated inference worker; delegate="
+                            + (faceLandmarkerGpuActive ? "GPU" : "CPU"));
                 } catch (Throwable error) {
                     if (created != null) {
                         try { created.close(); } catch (Throwable ignored) { }
@@ -1064,6 +1435,9 @@ public final class OverlayService extends Service {
                 Image image = null;
                 Bitmap bitmap = null;
                 try {
+                    // Do not touch a reader after its generation has been invalidated.
+                    // Teardown waits for this camera worker before closing the reader.
+                    if (!isCameraGenerationCurrent(token, ownerThread, reader)) return;
                     image = availableReader.acquireLatestImage();
                     if (image == null) return;
                     lastCameraFrameTimestamp = SystemClock.elapsedRealtime();
@@ -1075,40 +1449,26 @@ public final class OverlayService extends Service {
                         image = null;
                         return;
                     }
-                    bitmap = yuv420ToBitmap(image);
+                    // Keep the camera stream at the selected size/FPS, but feed
+                    // MediaPipe a bounded 480x360 image. Measure conversion separately
+                    // from model inference so slow camera copies are not misdiagnosed
+                    // as a slow FaceLandmarker.
+                    lastCameraFrameWidth = image.getWidth();
+                    lastCameraFrameHeight = image.getHeight();
+                    long conversionStarted = SystemClock.elapsedRealtime();
+                    bitmap = yuv420ToBitmap(image, 480, 360, frameBuffer);
+                    lastFrameConversionDurationMs = SystemClock.elapsedRealtime() - conversionStarted;
                     image.close();
                     image = null;
                     if (bitmap == null) {
                         faceFrameInFlight.set(false);
                         return;
                     }
-                    // Some older cameras expose only a 1280x720 YUV stream even
-                    // when a smaller target was requested. Downscale before inference.
-                    if (bitmap.getWidth() > 640 || bitmap.getHeight() > 480) {
-                        float scale = Math.min(640.0f / bitmap.getWidth(),
-                                480.0f / bitmap.getHeight());
-                        Bitmap scaled = Bitmap.createScaledBitmap(bitmap,
-                                Math.max(1, Math.round(bitmap.getWidth() * scale)),
-                                Math.max(1, Math.round(bitmap.getHeight() * scale)), true);
-                        if (scaled != bitmap) {
-                            bitmap.recycle();
-                            bitmap = scaled;
-                        }
-                    }
-
-                    int rotation = getCameraRotationDegrees(characteristics);
-                    if (rotation != 0) {
-                        Bitmap rotated = rotateBitmap(bitmap, rotation);
-                        if (rotated != bitmap) {
-                            bitmap.recycle();
-                            bitmap = rotated;
-                        }
-                    }
-
+                    final int frameRotation = getCameraRotationDegrees(characteristics);
                     final Bitmap frameBitmap = bitmap;
                     bitmap = null;
                     if (!isCameraGenerationCurrent(token, ownerThread, reader)) {
-                        if (!frameBitmap.isRecycled()) frameBitmap.recycle();
+                        recycleCameraFrame(frameBitmap);
                         faceFrameInFlight.set(false);
                         return;
                     }
@@ -1116,38 +1476,72 @@ public final class OverlayService extends Service {
                         MPImage mpImage = null;
                         try {
                             if (!isCameraGenerationCurrent(token, ownerThread, reader)) return;
+                            if (lastInferenceRotation != frameRotation) {
+                                VtuberLog.i("CameraOrientation", "Frame rotation changed "
+                                        + lastInferenceRotation + " -> " + frameRotation
+                                        + " degrees; keeping the same FaceLandmarker VIDEO task "
+                                        + "and neutral calibration because rotation is per-frame metadata");
+                                lastInferenceRotation = frameRotation;
+                            }
                             FaceLandmarker detector = faceLandmarker;
                             if (detector == null) return;
+                            lastInferenceFrameWidth = frameBitmap.getWidth();
+                            lastInferenceFrameHeight = frameBitmap.getHeight();
                             mpImage = new BitmapImageBuilder(frameBitmap).build();
+                            ImageProcessingOptions processingOptions = ImageProcessingOptions.builder()
+                                    .setRotationDegrees(frameRotation)
+                                    .build();
                             long timestamp = SystemClock.uptimeMillis();
                             if (timestamp <= lastFaceInferenceTimestamp) {
                                 timestamp = lastFaceInferenceTimestamp + 1L;
                             }
                             lastFaceInferenceTimestamp = timestamp;
                             long inferenceStarted = SystemClock.elapsedRealtime();
-                            FaceLandmarkerResult result = detector.detectForVideo(mpImage, timestamp);
+                            FaceLandmarkerResult result = detector.detectForVideo(mpImage, processingOptions, timestamp);
                             lastInferenceCompletedTimestamp = SystemClock.elapsedRealtime();
                             lastInferenceDurationMs = lastInferenceCompletedTimestamp - inferenceStarted;
                             inferenceFrameCount.incrementAndGet();
-                            handleFaceResults(result, token);
+                            handleFaceResults(result, token, frameRotation);
                         } catch (Throwable error) {
                             VtuberLog.e("FaceTrack", "MediaPipe inference failed", error);
+                            // Some GPU drivers allow task creation but fail on the
+                            // first real inference. Disable that delegate and retry
+                            // subsequent frames on CPU rather than losing tracking.
+                            if (faceLandmarkerGpuActive) {
+                                FaceLandmarker failedDetector = faceLandmarker;
+                                faceLandmarker = null;
+                                faceLandmarkerGpuActive = false;
+                                faceLandmarkerGpuUnavailable = true;
+                                if (failedDetector != null) {
+                                    try { failedDetector.close(); } catch (Throwable ignored) { }
+                                }
+                                try {
+                                    faceLandmarker = FaceLandmarker.createFromOptions(this, cpuFaceOptions);
+                                    VtuberLog.w("FaceTrack", "GPU inference failed; CPU fallback initialized");
+                                } catch (Throwable fallbackError) {
+                                    faceLandmarkerInitError = fallbackError.getClass().getSimpleName()
+                                            + (fallbackError.getMessage() == null ? "" : ": " + fallbackError.getMessage());
+                                    VtuberLog.e("FaceTrack", "CPU fallback after GPU inference failure also failed", fallbackError);
+                                }
+                            }
                         } finally {
                             if (mpImage != null) {
                                 try { mpImage.close(); } catch (Throwable ignored) { }
                             }
-                            if (!frameBitmap.isRecycled()) frameBitmap.recycle();
+                            // MPImage may recycle its backing Bitmap on close.
+                            // Recycle it ourselves only when ownership was not transferred.
+                            recycleCameraFrame(frameBitmap);
                             if (cameraGeneration == token) faceFrameInFlight.set(false);
                         }
                     });
                     if (!posted) {
-                        if (!frameBitmap.isRecycled()) frameBitmap.recycle();
+                        recycleCameraFrame(frameBitmap);
                         faceFrameInFlight.set(false);
                         VtuberLog.w("FaceTrack", "Inference worker rejected a camera frame");
                     }
                 } catch (Throwable error) {
                     if (image != null) try { image.close(); } catch (Throwable ignored) { }
-                    if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+                    recycleCameraFrame(bitmap);
                     faceFrameInFlight.set(false);
                     VtuberLog.e("FaceTrack", "Could not copy/queue camera frame", error);
                 }
@@ -1163,6 +1557,9 @@ public final class OverlayService extends Service {
                         }
                         cameraDevice = camera;
                         VtuberLog.i("Camera", "Camera opened; creating capture session");
+                        final CountDownLatch sessionClosed = new CountDownLatch(1);
+                        cameraSessionClosedLatch = sessionClosed;
+                        cameraSessionCreatePending = true;
                         camera.createCaptureSession(Collections.singletonList(reader.getSurface()),
                                 new CameraCaptureSession.StateCallback() {
                                     @Override public void onConfigured(CameraCaptureSession session) {
@@ -1173,31 +1570,68 @@ public final class OverlayService extends Service {
                                                 return;
                                             }
                                             cameraSession = session;
+                                            cameraSessionCreatePending = false;
                                             CaptureRequest.Builder request =
                                                     camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                                             request.addTarget(reader.getSurface());
                                             request.set(CaptureRequest.CONTROL_MODE,
                                                     CaptureRequest.CONTROL_MODE_AUTO);
+                                            int[] afModes = characteristics.get(
+                                                    CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+                                            if (afModes != null) {
+                                                for (int mode : afModes) {
+                                                    if (mode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) {
+                                                        request.set(CaptureRequest.CONTROL_AF_MODE,
+                                                                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            request.set(CaptureRequest.CONTROL_AWB_MODE,
+                                                    CaptureRequest.CONTROL_AWB_MODE_AUTO);
                                             request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                                                    chooseFps(characteristics));
+                                                    selectedFpsRange);
                                             session.setRepeatingRequest(request.build(), null, ownerHandler);
                                             VtuberLog.i("Camera", "Low-resolution camera capture is running");
                                             publishCameraStatus("WAITING_FRAMES", "Sessão configurada; aguardando os primeiros quadros da câmera.");
                                         } catch (Throwable error) {
                                             VtuberLog.e("Camera", "Could not configure repeating camera request", error);
-                                            try { session.close(); } catch (Throwable ignored) { }
+                                            cameraSession = session;
+                                            cameraSessionCreatePending = false;
+                                            try { session.close(); } catch (Throwable ignored) {
+                                                sessionClosed.countDown();
+                                            }
                                             stopCameraCaptureForGeneration(token);
                                         }
                                     }
 
                                     @Override public void onConfigureFailed(CameraCaptureSession session) {
                                         VtuberLog.e("Camera", "Camera capture session configuration failed", null);
-                                        try { session.close(); } catch (Throwable ignored) { }
+                                        // Keep the create-pending flag until onClosed is delivered,
+                                        // so teardown knows it must await this callback.
+                                        try { session.close(); } catch (Throwable ignored) {
+                                            sessionClosed.countDown();
+                                            cameraSessionCreatePending = false;
+                                        }
                                         stopCameraCaptureForGeneration(token);
+                                    }
+
+                                    @Override public void onClosed(CameraCaptureSession session) {
+                                        if (cameraSession == session) cameraSession = null;
+                                        if (cameraSessionClosedLatch == sessionClosed) {
+                                            cameraSessionCreatePending = false;
+                                        }
+                                        sessionClosed.countDown();
+                                        VtuberLog.i("Camera", "CameraCaptureSession.onClosed delivered");
                                     }
                                 }, ownerHandler);
                     } catch (Throwable error) {
                         VtuberLog.e("Camera", "Camera onOpened callback failed", error);
+                        CountDownLatch pendingClose = cameraSessionClosedLatch;
+                        if (pendingClose != null && cameraSessionCreatePending) {
+                            pendingClose.countDown();
+                            cameraSessionCreatePending = false;
+                        }
                         try { camera.close(); } catch (Throwable ignored) { }
                         stopCameraCaptureForGeneration(token);
                     }
@@ -1245,91 +1679,254 @@ public final class OverlayService extends Service {
         });
     }
 
-    private Range<Integer> chooseFps(CameraCharacteristics c) {
+    private Range<Integer> chooseFps(CameraCharacteristics c,
+                                     android.hardware.camera2.params.StreamConfigurationMap map,
+                                     Size size) {
         int requested = AppSettings.cameraFps(this);
+        long minFrameDuration = map.getOutputMinFrameDuration(
+                android.graphics.ImageFormat.YUV_420_888, size);
+        int sizeLimit = minFrameDuration > 0L
+                ? Math.max(1, (int) (1_000_000_000L / minFrameDuration)) : 60;
+        int effectiveTarget = Math.min(requested, sizeLimit);
         Range<Integer>[] ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-        if (ranges == null || ranges.length == 0) return new Range<>(15, 15);
+        if (ranges == null || ranges.length == 0) return new Range<>(Math.min(15, effectiveTarget), effectiveTarget);
         Range<Integer> best = ranges[0];
         int bestScore = Integer.MAX_VALUE;
         for (Range<Integer> range : ranges) {
             int score;
-            if (range.getLower() == requested && range.getUpper() == requested) {
-                score = 0; // Prefer a fixed exact rate when the camera advertises it.
-            } else if (range.getUpper() <= requested) {
-                score = 10 + requested - range.getUpper();
+            if (range.getUpper() == effectiveTarget && range.getLower() <= effectiveTarget) {
+                // Prefer a variable AE range (for example 15-30) over fixed 30 FPS.
+                // It lets the camera lengthen exposure and slow down in dim rooms.
+                score = Math.abs(range.getLower() - Math.min(15, effectiveTarget)) * 2;
+            } else if (range.getLower() <= effectiveTarget && range.getUpper() >= effectiveTarget) {
+                score = 100 + (range.getUpper() - effectiveTarget)
+                        + (effectiveTarget - range.getLower()) / 4;
+            } else if (range.getUpper() <= effectiveTarget) {
+                score = 100 + effectiveTarget - range.getUpper();
             } else {
-                score = 100 + range.getUpper() - requested;
+                score = 200 + range.getLower() - effectiveTarget;
             }
             if (score < bestScore) { bestScore = score; best = range; }
         }
         return best;
     }
 
-    private int getCameraRotationDegrees(CameraCharacteristics characteristics) {
-        int rotation = 0;
-        try {
-            int display = windowManager.getDefaultDisplay().getRotation();
-            switch (display) {
-                case Surface.ROTATION_90: rotation = 90; break;
-                case Surface.ROTATION_180: rotation = 180; break;
-                case Surface.ROTATION_270: rotation = 270; break;
-                default: rotation = 0;
-            }
-        } catch (Throwable ignored) { }
-        Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
-        if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
-            return (cameraSensorOrientation + rotation) % 360;
+    private void updateStablePhysicalOrientation(int rawDegrees) {
+        int normalized = CameraOrientationMath.normalizeDegrees(rawDegrees);
+        int candidate = CameraOrientationMath.quantizePhysicalOrientation(normalized);
+        if (candidate < 0) return;
+        long now = SystemClock.elapsedRealtime();
+
+        if (candidate == deviceOrientationDegrees) {
+            pendingDeviceOrientationDegrees = -1;
+            pendingDeviceOrientationSinceMs = 0L;
+            return;
         }
-        return (cameraSensorOrientation - rotation + 360) % 360;
+
+        // Hysteresis: do not switch at the 45-degree boundary. Require the
+        // sensor to be within 30 degrees of the new cardinal orientation.
+        int distance = CameraOrientationMath.circularDistance(normalized, candidate);
+        if (distance > 30) {
+            if (pendingDeviceOrientationDegrees == candidate) {
+                pendingDeviceOrientationDegrees = -1;
+                pendingDeviceOrientationSinceMs = 0L;
+            }
+            return;
+        }
+
+        if (pendingDeviceOrientationDegrees != candidate) {
+            pendingDeviceOrientationDegrees = candidate;
+            pendingDeviceOrientationSinceMs = now;
+            return;
+        }
+
+        // A short debounce prevents sensor noise near diagonal positions from
+        // flipping the camera transform repeatedly while the phone is held still.
+        if (now - pendingDeviceOrientationSinceMs < 220L) return;
+
+        int previous = deviceOrientationDegrees;
+        deviceOrientationDegrees = candidate;
+        pendingDeviceOrientationDegrees = -1;
+        pendingDeviceOrientationSinceMs = 0L;
+        VtuberLog.i("CameraOrientation", "Stable physical orientation changed "
+                + previous + " -> " + candidate + " degrees; label="
+                + physicalOrientationLabel(candidate) + "; display="
+                + getDisplayRotationDegrees() + " degrees");
+        if (previous >= 0 && previous != candidate) {
+            VtuberLog.i("CameraOrientation", "Physical orientation changed without restarting "
+                    + "Camera2; subsequent frames will carry the updated rotation metadata");
+        }
     }
 
-    private void handleFaceResults(FaceLandmarkerResult result, long token) {
+    private String physicalOrientationLabel(int degrees) {
+        switch (degrees) {
+            case 0: return "retrato normal";
+            case 90: return "lado esquerdo no topo (90 graus)";
+            case 180: return "retrato invertido (180 graus)";
+            case 270: return "lado direito no topo (270 graus)";
+            default: return "desconhecida";
+        }
+    }
+
+    private int getDisplayRotationDegrees() {
+        try {
+            switch (windowManager.getDefaultDisplay().getRotation()) {
+                case Surface.ROTATION_90: return 90;
+                case Surface.ROTATION_180: return 180;
+                case Surface.ROTATION_270: return 270;
+                default: return 0;
+            }
+        } catch (Throwable error) {
+            VtuberLog.w("CameraOrientation", "Could not read display rotation: " + error);
+            return -1;
+        }
+    }
+
+    private void handleDisplayRotationChanged(String source) {
+        int current = getDisplayRotationDegrees();
+        if (current < 0) return;
+        int previous = lastDisplayRotationDegrees;
+        if (previous == current) return;
+        lastDisplayRotationDegrees = current;
+        VtuberLog.i("CameraOrientation", "Display rotation changed " + previous + " -> "
+                + current + " degrees; source=" + source + "; physical="
+                + deviceOrientationDegrees + " degrees");
+        if (previous >= 0) {
+            VtuberLog.i("CameraOrientation", "Display rotation changed without restarting "
+                    + "Camera2; subsequent frames will carry the updated rotation metadata");
+        }
+    }
+
+    private FaceLandmarker.FaceLandmarkerOptions buildFaceLandmarkerOptions(boolean useGpu) {
+        BaseOptions baseOptions = BaseOptions.builder()
+                .setModelAssetPath("face_landmarker.task")
+                .setDelegate(useGpu ? Delegate.GPU : Delegate.CPU)
+                .build();
+        return FaceLandmarker.FaceLandmarkerOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setRunningMode(RunningMode.VIDEO)
+                .setNumFaces(1)
+                .setMinFaceDetectionConfidence(AppSettings.faceDetectionConfidence(this))
+                .setMinFacePresenceConfidence(AppSettings.facePresenceConfidence(this))
+                .setMinTrackingConfidence(AppSettings.faceTrackingConfidence(this))
+                .setOutputFaceBlendshapes(true)
+                .setOutputFacialTransformationMatrixes(true)
+                .build();
+    }
+
+    /** Must be called and subsequently used only on the inference worker thread. */
+    private FaceLandmarker createFaceLandmarkerWithFallback(
+            FaceLandmarker.FaceLandmarkerOptions gpuOptions,
+            FaceLandmarker.FaceLandmarkerOptions cpuOptions) {
+        if (!faceLandmarkerGpuUnavailable) {
+            try {
+                FaceLandmarker detector = FaceLandmarker.createFromOptions(this, gpuOptions);
+                faceLandmarkerGpuActive = true;
+                return detector;
+            } catch (Throwable gpuError) {
+                faceLandmarkerGpuUnavailable = true;
+                faceLandmarkerGpuActive = false;
+                VtuberLog.w("FaceTrack", "GPU delegate unavailable; falling back to CPU: " + gpuError);
+            }
+        }
+        faceLandmarkerGpuActive = false;
+        return FaceLandmarker.createFromOptions(this, cpuOptions);
+    }
+
+    private int getCameraRotationDegrees(CameraCharacteristics characteristics) {
+        Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
+        boolean front = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
+
+        // Android reports physical OrientationEventListener angles clockwise,
+        // but Display#getRotation is counter-clockwise. Keep the two formulas
+        // explicit so fallback mode cannot silently invert the front/back sign.
+        int physicalRotation = deviceOrientationDegrees;
+        int result;
+        if (physicalRotation >= 0) {
+            result = CameraOrientationMath.inputRotationFromPhysicalSensor(
+                    cameraSensorOrientation, physicalRotation, front);
+        } else {
+            int displayRotation = getDisplayRotationDegrees();
+            if (displayRotation < 0) displayRotation = 0;
+            result = CameraOrientationMath.inputRotationFromDisplay(
+                    cameraSensorOrientation, displayRotation, front);
+        }
+        if (result != lastCameraRotation) {
+            VtuberLog.i("CameraOrientation", "Input rotation=" + result
+                    + " sensor=" + cameraSensorOrientation
+                    + " physical-clockwise=" + deviceOrientationDegrees
+                    + " physical-label=" + physicalOrientationLabel(deviceOrientationDegrees)
+                    + " display-clockwise=" + getDisplayRotationDegrees()
+                    + " source=" + (deviceOrientationDegrees >= 0 ? "stable-physical-sensor" : "display-fallback")
+                    + " facing=" + (front ? "front" : "back"));
+            lastCameraRotation = result;
+        }
+        return result;
+    }
+
+    private void handleFaceResults(FaceLandmarkerResult result, long token, int frameRotation) {
         if (cameraGeneration != token) return;
         long now = System.currentTimeMillis();
-        if (result == null || result.faceLandmarks().isEmpty()
-                || result.faceBlendshapes().isEmpty()
-                || result.faceBlendshapes().get().isEmpty()) {
+        if (result == null || result.faceLandmarks().isEmpty()) {
             if (lastFaceTimestamp == 0L || now - lastFaceTimestamp > 850L) {
-                updateNativeFaceTracking(false, 0, 0, 0, 1, 1,
-                        0, 0, 0, 0, 0, 0, 0, 0, 0, AppSettings.smoothing(this));
+                if (!faceTrackingLost) {
+                    faceTrackingLost = true;
+                    faceLostAtMs = now;
+                    neutralizeFaceAfterTrackingLoss();
+                    VtuberLog.i("FaceTrack", "Face temporarily lost; retaining head calibration for fast reacquisition");
+                    // If initial calibration never completed, discard its partial
+                    // samples. A later reacquisition must not average across a gap.
+                    if (!faceBaselineReady) {
+                        poseCalibrationFrames = 0;
+                        poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
+                    }
+                }
                 String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
                 if ("lost".equals(profile)
-                        && AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true)
-                        && faceBaselineReady) {
+                        && AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, false)
+                        && faceBaselineReady && faceLostAtMs > 0L
+                        && now - faceLostAtMs > 3000L) {
                     faceBaselineReady = false;
                     poseCalibrationFrames = 0;
                     poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
                     neutralBlendshapeBaseline.clear();
                     neutralCalibrationFrames = 0;
+                    neutralCalibrationAttempts = 0;
                     expressionBaselineReady = false;
-                    VtuberLog.i("FaceTrack", "Face lost; pose and expression references will recalibrate");
+                    VtuberLog.i("FaceTrack", "Face absent for 3s; optional auto-recenter is starting a fresh calibration");
                 }
             }
             return;
         }
+        if (faceTrackingLost) {
+            long lostDuration = faceLostAtMs > 0L ? now - faceLostAtMs : 0L;
+            VtuberLog.i("FaceTrack", "Face reacquired after " + lostDuration
+                    + "ms; restoring previous head reference");
+            faceTrackingLost = false;
+            faceLostAtMs = 0L;
+        }
 
         Map<String, Float> blend = new HashMap<>();
-        for (Category category : result.faceBlendshapes().get().get(0)) {
-            blend.put(category.categoryName(), category.score());
+        boolean hasBlendshapes = result.faceBlendshapes().isPresent()
+                && !result.faceBlendshapes().get().isEmpty();
+        if (hasBlendshapes) {
+            for (Category category : result.faceBlendshapes().get().get(0)) {
+                blend.put(category.categoryName(), category.score());
+            }
+            updateExpressionNeutralBaseline(blend);
         }
-        updateExpressionNeutralBaseline(blend);
 
         float[] matrix = result.facialTransformationMatrixes().isPresent()
                 && !result.facialTransformationMatrixes().get().isEmpty()
                 ? result.facialTransformationMatrixes().get().get(0) : null;
         float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
-        if (matrix != null && matrix.length >= 16) {
-            // MediaPipe returns a column-major 4x4 matrix. Image-plane roll
-            // is atan2(R10, R00); using R11 here coupled roll to pitch.
-            float r00 = matrix[0], r10 = matrix[1];
-            float r12 = matrix[9], r02 = matrix[8], r22 = matrix[10];
-            yaw = (float) Math.toDegrees(Math.atan2(r02, r22));
-            pitch = (float) Math.toDegrees(Math.atan2(-r12,
-                    Math.sqrt(r02 * r02 + r22 * r22)));
-            roll = (float) Math.toDegrees(Math.atan2(r10, r00));
-            if (!Float.isFinite(yaw) || !Float.isFinite(pitch) || !Float.isFinite(roll)) {
-                yaw = pitch = roll = 0.0f;
-            }
+        FacePoseMath.Angles pose = FacePoseMath.fromColumnMajor(matrix, frameRotation);
+        if (pose != null) {
+            yaw = pose.yawDegrees;
+            pitch = pose.pitchDegrees;
+            roll = pose.rollDegrees;
+        } else if (matrix != null) {
+            VtuberLog.w("FaceTrack", "Rejected invalid facial transformation matrix; keeping neutral pose");
         }
 
         String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
@@ -1364,13 +1961,14 @@ public final class OverlayService extends Service {
         lastFaceResultTimestamp = SystemClock.elapsedRealtime();
 
         float headGain = AppSettings.headSensitivity(this);
+        float pitchGain = AppSettings.pitchSensitivity(this);
         float gazeGain = AppSettings.gazeSensitivity(this);
         float blinkGain = AppSettings.blinkSensitivity(this);
         float mouthGain = AppSettings.mouthSensitivity(this);
         float expressionGain = AppSettings.expressionSensitivity(this);
 
         yaw = clamp((yaw - faceBaseYaw) * headGain, -60.0f, 60.0f);
-        pitch = clamp((pitch - faceBasePitch) * headGain, -60.0f, 60.0f);
+        pitch = clamp((pitch - faceBasePitch) * pitchGain, -60.0f, 60.0f);
         roll = AppSettings.bool(this, AppSettings.HEAD_ROLL_ENABLED, true)
                 ? clamp((roll - faceBaseRoll) * headGain, -60.0f, 60.0f) : 0.0f;
 
@@ -1380,8 +1978,10 @@ public final class OverlayService extends Service {
         float squintRight = expressionScore(blend, "eyeSquintRight");
         float blinkLeftAdjusted = blinkLeft;
         float blinkRightAdjusted = blinkRight;
+        List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
+        float leftEyeVisibility = eyeVisibility(landmarks, 362, 385, 387, 263, 373, 380);
+        float rightEyeVisibility = eyeVisibility(landmarks, 33, 160, 158, 133, 153, 144);
         if (AppSettings.bool(this, AppSettings.EYE_GEOMETRY_CORRECTION, true)) {
-            List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
             float leftEar = eyeAspectRatio(landmarks, 362, 385, 387, 263, 373, 380);
             float rightEar = eyeAspectRatio(landmarks, 33, 160, 158, 133, 153, 144);
             blinkLeftAdjusted = correctBlinkByEyeGeometry(blinkLeft, leftEar);
@@ -1391,6 +1991,13 @@ public final class OverlayService extends Service {
         // made smiling close the eyes even when the user was not blinking.
         float leftEyeOpen = clamp(1.0f - blinkLeftAdjusted * blinkGain, 0.0f, 1.0f);
         float rightEyeOpen = clamp(1.0f - blinkRightAdjusted * blinkGain, 0.0f, 1.0f);
+        // Keep independent winks when both eyes are visible. If the model exposes
+        // per-landmark visibility and hair/fringe hides one eye, infer that eye's
+        // openness from the visible eye instead of turning the fringe into a blink.
+        leftEyeOpen = FaceOcclusionMath.borrowFromVisibleEye(
+                leftEyeOpen, rightEyeOpen, leftEyeVisibility, rightEyeVisibility);
+        rightEyeOpen = FaceOcclusionMath.borrowFromVisibleEye(
+                rightEyeOpen, leftEyeOpen, rightEyeVisibility, leftEyeVisibility);
         // Preserve independent winks when facing forward. When the head turns
         // and one eyelid becomes occluded, borrow the more reliable open eye.
         if (AppSettings.linkBlinkWhenTurned(this)) {
@@ -1403,14 +2010,34 @@ public final class OverlayService extends Service {
 
         float lookLeft = score(blend, "eyeLookOutLeft") - score(blend, "eyeLookInLeft");
         float lookRight = score(blend, "eyeLookInRight") - score(blend, "eyeLookOutRight");
-        float gazeX = clamp((lookLeft + lookRight) * 0.5f * gazeGain, -1.0f, 1.0f);
-        float gazeUp = (score(blend, "eyeLookUpLeft") + score(blend, "eyeLookUpRight")) * 0.5f;
-        float gazeDown = (score(blend, "eyeLookDownLeft") + score(blend, "eyeLookDownRight")) * 0.5f;
+        float gazeX = clamp(FaceOcclusionMath.visibilityWeightedAverage(
+                lookLeft, lookRight, leftEyeVisibility, rightEyeVisibility) * gazeGain, -1.0f, 1.0f);
+        float gazeUpLeft = score(blend, "eyeLookUpLeft");
+        float gazeUpRight = score(blend, "eyeLookUpRight");
+        float gazeDownLeft = score(blend, "eyeLookDownLeft");
+        float gazeDownRight = score(blend, "eyeLookDownRight");
+        float gazeUp = FaceOcclusionMath.visibilityWeightedAverage(
+                gazeUpLeft, gazeUpRight, leftEyeVisibility, rightEyeVisibility);
+        float gazeDown = FaceOcclusionMath.visibilityWeightedAverage(
+                gazeDownLeft, gazeDownRight, leftEyeVisibility, rightEyeVisibility);
         float gazeY = clamp((gazeUp - gazeDown) * gazeGain, -1.0f, 1.0f);
 
         float jaw = expressionScore(blend, "jawOpen");
         float funnel = expressionScore(blend, "mouthFunnel");
-        float mouthOpen = clamp(Math.max(jaw, funnel * 0.60f) * mouthGain, 0.0f, 1.0f);
+        // Face Landmarker maps its landmark results back to the unrotated
+        // input-frame coordinate system. Use the actual Bitmap dimensions here;
+        // do not swap them when ImageProcessingOptions rotates the model input.
+        float mouthLandmarkOpen = landmarks.size() > 291
+                ? FaceExpressionMath.mouthOpenFromLandmarks(
+                        landmarks.get(13).x(), landmarks.get(13).y(),
+                        landmarks.get(14).x(), landmarks.get(14).y(),
+                        landmarks.get(61).x(), landmarks.get(61).y(),
+                        landmarks.get(291).x(), landmarks.get(291).y(),
+                        lastInferenceFrameWidth, lastInferenceFrameHeight)
+                : 0.0f;
+        float blendshapeMouthOpen = Math.max(jaw, funnel * 0.60f);
+        float mouthOpen = clamp(Math.max(blendshapeMouthOpen, mouthLandmarkOpen)
+                * mouthGain, 0.0f, 1.0f);
         float smileLeft = expressionScore(blend, "mouthSmileLeft");
         float smileRight = expressionScore(blend, "mouthSmileRight");
         // A max/mean blend keeps a slightly occluded cheek from suppressing a smile.
@@ -1428,14 +2055,19 @@ public final class OverlayService extends Service {
                 -1.0f, 1.0f);
 
         float innerUp = expressionScore(blend, "browInnerUp");
-        float browLeft = clamp(innerUp * 0.45f
+        float browLeftRaw = clamp(innerUp * 0.45f
                 + expressionScore(blend, "browOuterUpLeft") * 0.25f
                 - expressionScore(blend, "browDownLeft") * 0.95f, -1.0f, 1.0f);
-        float browRight = clamp(innerUp * 0.45f
+        float browRightRaw = clamp(innerUp * 0.45f
                 + expressionScore(blend, "browOuterUpRight") * 0.25f
                 - expressionScore(blend, "browDownRight") * 0.95f, -1.0f, 1.0f);
-        browLeft = clamp(browLeft * expressionGain, -1.0f, 1.0f);
-        browRight = clamp(browRight * expressionGain, -1.0f, 1.0f);
+        // A fringe can hide only one eyebrow. Keep independent brow motion, but
+        // borrow a small amount from the opposite side when the two estimates
+        // disagree sharply, reducing one-frame hallucinations without flattening
+        // intentional asymmetric expressions.
+        float[] stableBrows = FaceExpressionMath.stabilizeBilateral(browLeftRaw, browRightRaw);
+        float browLeft = clamp(stableBrows[0] * expressionGain, -1.0f, 1.0f);
+        float browRight = clamp(stableBrows[1] * expressionGain, -1.0f, 1.0f);
 
         float cheekPuff = clamp(Math.max(expressionScore(blend, "cheekPuff"),
                 (expressionScore(blend, "cheekSquintLeft")
@@ -1450,12 +2082,42 @@ public final class OverlayService extends Service {
         if (now - lastFaceDiagnosticsTimestamp >= 1500L) {
             lastFaceDiagnosticsTimestamp = now;
             VtuberLog.i("FaceTrack", String.format(java.util.Locale.US,
-                    "pose=(%.1f,%.1f,%.1f) gaze=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
-                    yaw, pitch, roll, gazeX, gazeY, blinkLeft, blinkRight,
-                    blinkLeftAdjusted, blinkRightAdjusted,
-                    mouthOpen, smile, frown, mouthPress, noseSneer, browLeft, browRight,
+                    "pose=(%.1f,%.1f,%.1f) matrix3x3=[%.3f,%.3f,%.3f;%.3f,%.3f,%.3f;%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d delegate=%s gaze=(%.2f,%.2f) eyeVisibility=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f mouthGeom=%.2f blendshapes=%s smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
+                    yaw, pitch, roll,
+                    matrix != null && matrix.length >= 16 ? matrix[0] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[4] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[8] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[1] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[5] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[9] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[2] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[6] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[10] : 0.0f,
+                    lastInferenceRotation, deviceOrientationDegrees, getDisplayRotationDegrees(),
+                    faceLandmarkerGpuActive ? "GPU" : "CPU", gazeX, gazeY, leftEyeVisibility, rightEyeVisibility,
+                    blinkLeft, blinkRight, blinkLeftAdjusted, blinkRightAdjusted,
+                    jaw, mouthLandmarkOpen, hasBlendshapes ? "yes" : "no",
+                    smile, frown, mouthPress, noseSneer, browLeft, browRight,
                     squintLeft, squintRight, expressionBaselineReady ? "ready" : "calibrating"));
         }
+    }
+
+    private float eyeVisibility(List<NormalizedLandmark> points, int... indices) {
+        if (points == null) return -1.0f;
+        float total = 0.0f;
+        int count = 0;
+        for (int index : indices) {
+            if (index < 0 || index >= points.size()) continue;
+            java.util.Optional<Float> visibility = points.get(index).visibility();
+            if (visibility == null || !visibility.isPresent()) continue;
+            float value = visibility.get();
+            if (!Float.isFinite(value)) continue;
+            total += clamp(value, 0.0f, 1.0f);
+            count++;
+        }
+        // Some MediaPipe model bundles do not emit visibility. Unknown must not
+        // be interpreted as occluded; the normal two-eye tracking path remains.
+        return count == 0 ? -1.0f : total / count;
     }
 
     private float eyeAspectRatio(List<NormalizedLandmark> points,
@@ -1480,17 +2142,26 @@ public final class OverlayService extends Service {
 
     private float correctBlinkByEyeGeometry(float blinkScore, float ear) {
         if (!Float.isFinite(ear) || ear < 0.0f) return blinkScore;
-        // A wide-open eye (high eye-aspect ratio) contradicts a strong blink
-        // classifier score. Attenuate only the contradictory portion; when
-        // the eyelid is actually closing, keep MediaPipe's blendshape intact.
+        // Eye landmarks can be inferred through bangs, glasses or partial eyelid
+        // occlusion. Geometry is therefore a soft veto, never an absolute one:
+        // it may damp a contradictory blink slightly, but cannot erase it.
         float openness = clamp((ear - 0.10f) / 0.18f, 0.0f, 1.0f);
-        if (openness <= 0.72f) return blinkScore;
-        float keep = clamp((1.0f - openness) / 0.28f, 0.0f, 1.0f);
-        return blinkScore * keep;
+        float geometryConfidence = clamp((openness - 0.78f) / 0.22f, 0.0f, 1.0f);
+        float keep = 1.0f - 0.35f * geometryConfidence;
+        return clamp(blinkScore * keep, 0.0f, 1.0f);
     }
 
     private void updateExpressionNeutralBaseline(Map<String, Float> blend) {
         if (expressionBaselineReady) return;
+        neutralCalibrationAttempts++;
+        boolean relaxedFrame = FaceExpressionMath.isNeutralCalibrationFrame(blend);
+        // Prefer a genuinely relaxed face, but do not leave all expressions
+        // disabled forever if the user starts the app while talking/smiling.
+        // After five seconds, use a bounded fallback calibration window.
+        if (!relaxedFrame && neutralCalibrationAttempts < 150) return;
+        if (!relaxedFrame && neutralCalibrationAttempts == 150) {
+            VtuberLog.w("FaceTrack", "No neutral expression found after 5s; using fallback baseline window");
+        }
         neutralCalibrationFrames++;
         for (Map.Entry<String, Float> entry : blend.entrySet()) {
             float previous = neutralBlendshapeBaseline.containsKey(entry.getKey())
@@ -1519,11 +2190,29 @@ public final class OverlayService extends Service {
         return value == null || !Float.isFinite(value) ? 0.0f : clamp(value, 0.0f, 1.0f);
     }
 
-    private Bitmap yuv420ToBitmap(Image image) {
-        int width = image.getWidth();
-        int height = image.getHeight();
+    private static final class CameraFrameBuffer {
+        int width;
+        int height;
+        int[] pixels;
+
+        void ensureSize(int nextWidth, int nextHeight) {
+            if (pixels != null && width == nextWidth && height == nextHeight) return;
+            width = nextWidth;
+            height = nextHeight;
+            pixels = new int[Math.multiplyExact(nextWidth, nextHeight)];
+        }
+    }
+
+    private Bitmap yuv420ToBitmap(Image image, int maxWidth, int maxHeight, CameraFrameBuffer reusable) {
+        int sourceWidth = image.getWidth();
+        int sourceHeight = image.getHeight();
         Image.Plane[] planes = image.getPlanes();
         if (planes == null || planes.length < 3) return null;
+
+        float scale = Math.min(1.0f, Math.min(
+                (float) maxWidth / sourceWidth, (float) maxHeight / sourceHeight));
+        int width = Math.max(1, Math.round(sourceWidth * scale));
+        int height = Math.max(1, Math.round(sourceHeight * scale));
         ByteBuffer yBuffer = planes[0].getBuffer();
         ByteBuffer uBuffer = planes[1].getBuffer();
         ByteBuffer vBuffer = planes[2].getBuffer();
@@ -1532,39 +2221,48 @@ public final class OverlayService extends Service {
         int yStride = planes[0].getRowStride();
         int uvStride = planes[1].getRowStride();
         int uvPixelStride = planes[1].getPixelStride();
-        int[] pixels = new int[width * height];
+        int vStride = planes[2].getRowStride();
+        int vPixelStride = planes[2].getPixelStride();
+        reusable.ensureSize(width, height);
+        int[] pixels = reusable.pixels;
+
+        // Sample the YUV planes directly at inference resolution. This avoids
+        // allocating a full 4K ARGB bitmap just to downscale it immediately.
         for (int row = 0; row < height; row++) {
-            int yRow = yBase + row * yStride;
-            int uvRow = uBase + (row >> 1) * uvStride;
-            int vvRow = vBase + (row >> 1) * planes[2].getRowStride();
+            int sourceY = Math.min(sourceHeight - 1, row * sourceHeight / height);
+            int yRow = yBase + sourceY * yStride;
+            int uvRow = uBase + (sourceY >> 1) * uvStride;
+            int vvRow = vBase + (sourceY >> 1) * vStride;
             for (int col = 0; col < width; col++) {
-                int yi = yRow + col;
-                int ui = uvRow + (col >> 1) * uvPixelStride;
-                int vi = vvRow + (col >> 1) * planes[2].getPixelStride();
+                int sourceX = Math.min(sourceWidth - 1, col * sourceWidth / width);
+                int yi = yRow + sourceX;
+                int ui = uvRow + (sourceX >> 1) * uvPixelStride;
+                int vi = vvRow + (sourceX >> 1) * vPixelStride;
                 if (yi >= yLimit || ui >= uLimit || vi >= vLimit) return null;
                 int y = yBuffer.get(yi) & 0xff;
                 int u = (uBuffer.get(ui) & 0xff) - 128;
                 int v = (vBuffer.get(vi) & 0xff) - 128;
-                int c = Math.max(0, y - 16);
-                int red = clamp255((298 * c + 409 * v + 128) >> 8);
-                int green = clamp255((298 * c - 100 * u - 208 * v + 128) >> 8);
-                int blue = clamp255((298 * c + 516 * u + 128) >> 8);
+                int luminance = Math.max(0, y - 16);
+                int red = clamp255((298 * luminance + 409 * v + 128) >> 8);
+                int green = clamp255((298 * luminance - 100 * u - 208 * v + 128) >> 8);
+                int blue = clamp255((298 * luminance + 516 * u + 128) >> 8);
                 pixels[row * width + col] = 0xff000000 | (red << 16) | (green << 8) | blue;
             }
         }
-        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
+        // BitmapImageBuilder transfers the Bitmap's lifetime to MPImage. Its
+        // close() recycles that Bitmap, so every submitted frame must own an
+        // independent Bitmap. Only the int[] staging buffer is reusable.
+        return Bitmap.createBitmap(pixels, 0, width, width, height, Bitmap.Config.ARGB_8888);
+    }
+
+    private static void recycleCameraFrame(Bitmap bitmap) {
+        if (bitmap != null && !bitmap.isRecycled()) {
+            try { bitmap.recycle(); } catch (RuntimeException ignored) { }
+        }
     }
 
     private int clamp255(int value) {
         return Math.max(0, Math.min(255, value));
-    }
-
-    private Bitmap rotateBitmap(Bitmap source, int degrees) {
-        if (degrees % 360 == 0) return source;
-        Matrix transform = new Matrix();
-        transform.postRotate(degrees);
-        return Bitmap.createBitmap(source, 0, 0, source.getWidth(),
-                source.getHeight(), transform, false);
     }
 
     private float clamp(float value, float min, float max) {
@@ -1572,11 +2270,16 @@ public final class OverlayService extends Service {
     }
 
     private void stopCameraCapture() {
-        final CameraStop stop;
-        synchronized (this) {
-            stop = stopCameraCaptureLocked();
+        // Serialize all teardown callers. Without this lock, a second stop could
+        // observe faceThread=null while the first caller is still executing inference,
+        // then close FaceLandmarker concurrently with detectForVideo().
+        synchronized (cameraStopLock) {
+            final CameraStop stop;
+            synchronized (this) {
+                stop = stopCameraCaptureLocked();
+            }
+            finishCameraStop(stop);
         }
-        finishCameraStop(stop);
     }
 
     // This method only invalidates and detaches resources while holding the
@@ -1588,13 +2291,19 @@ public final class OverlayService extends Service {
         VtuberLog.i("Camera", "Stopping camera; next generation=" + cameraGeneration);
 
         CameraCaptureSession session = cameraSession;
+        boolean sessionClosePending = session != null || cameraSessionCreatePending;
+        CountDownLatch oldSessionClosedLatch = sessionClosePending
+                ? cameraSessionClosedLatch : null;
         cameraSession = null;
+        cameraSessionClosedLatch = null;
+        cameraSessionCreatePending = false;
         if (session != null) {
             try { session.stopRepeating(); } catch (Throwable error) {
                 VtuberLog.w("Camera", "stopRepeating: " + error);
             }
             try { session.close(); } catch (Throwable error) {
                 VtuberLog.w("Camera", "session.close: " + error);
+                if (oldSessionClosedLatch != null) oldSessionClosedLatch.countDown();
             }
         }
 
@@ -1606,40 +2315,75 @@ public final class OverlayService extends Service {
             }
         }
 
+        // Keep the orientation listener active during a requested restart. Disabling it
+        // here creates a blind interval in which a second device rotation can be lost.
+        // It is disabled only when FaceTrack is explicitly turned off or the service dies.
+        // Preserve the last stable physical orientation across camera restarts.
+        // Resetting it here caused a temporary fallback to display rotation and
+        // could feed MediaPipe a differently oriented frame during every restart.
+        pendingDeviceOrientationDegrees = -1;
+        pendingDeviceOrientationSinceMs = 0L;
         ImageReader reader = imageReader;
         imageReader = null;
         if (reader != null) {
-            try { reader.setOnImageAvailableListener(null, null); } catch (Throwable ignored) { }
-            try { reader.close(); } catch (Throwable error) {
-                VtuberLog.w("Camera", "ImageReader.close: " + error);
+            // Detach new callbacks now, but do not close the reader yet: a callback
+            // may currently be copying YUV ByteBuffers on the camera worker. Closing
+            // ImageReader invalidates those buffers. finishCameraStop closes it only
+            // after the camera worker has completely exited.
+            try { reader.setOnImageAvailableListener(null, null); } catch (Throwable error) {
+                VtuberLog.w("Camera", "Could not detach ImageReader listener: " + error);
             }
         }
 
         HandlerThread oldCameraThread = cameraThread;
         cameraThread = null;
         cameraHandler = null;
-        if (oldCameraThread != null) {
-            try { oldCameraThread.quitSafely(); } catch (Throwable ignored) { }
-        }
+        // Keep the camera callback looper alive until CameraCaptureSession.onClosed
+        // has been delivered; otherwise Camera2 posts onClosed to a dead Handler.
 
         HandlerThread oldFaceThread = faceThread;
         Handler oldFaceHandler = faceHandler;
         faceThread = null;
         faceHandler = null;
 
-        updateNativeFaceTracking(false, 0, 0, 0, 1, 1,
-                0, 0, 0, 0, 0, 0, 0, 0, 0, AppSettings.smoothing(this));
+        freezePoseAndCloseEyes();
         // Pose/expression state is reset by the next inference worker after
         // this worker has been joined; do not race an in-flight result here.
-        return new CameraStop(oldCameraThread, oldFaceThread, oldFaceHandler);
+        return new CameraStop(oldCameraThread, oldFaceThread, oldFaceHandler, reader,
+                oldSessionClosedLatch);
     }
 
     private void finishCameraStop(CameraStop stop) {
         if (stop == null) return;
 
+        // Wait briefly for Camera2's asynchronous close callback while its handler
+        // is still alive. Closing a session and immediately quitting its HandlerThread
+        // caused "sending message to a Handler on a dead thread" in the supplied logs.
+        if (stop.cameraSessionClosedLatch != null) {
+            try {
+                if (!stop.cameraSessionClosedLatch.await(1500L, TimeUnit.MILLISECONDS)) {
+                    VtuberLog.w("Camera", "Timed out waiting for CameraCaptureSession.onClosed; continuing safe teardown");
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                VtuberLog.w("Camera", "Interrupted while awaiting CameraCaptureSession.onClosed");
+            }
+        }
+        if (stop.cameraThread != null) {
+            try { stop.cameraThread.quitSafely(); } catch (Throwable ignored) { }
+        }
+
         // Stop frame production first. The camera worker only copies and queues
         // frames; once it exits, no new task can be submitted to FaceLandmarker.
         joinWorker(stop.cameraThread, "camera");
+        if (stop.imageReader != null) {
+            try {
+                stop.imageReader.close();
+                VtuberLog.i("Camera", "ImageReader closed after camera-worker join");
+            } catch (Throwable error) {
+                VtuberLog.w("Camera", "ImageReader close after worker shutdown failed: " + error);
+            }
+        }
 
         if (stop.faceHandler != null && stop.faceThread != null) {
             // This close is queued behind any in-flight detectForVideo call.
@@ -1656,6 +2400,7 @@ public final class OverlayService extends Service {
                 }
                 neutralBlendshapeBaseline.clear();
                 neutralCalibrationFrames = 0;
+                neutralCalibrationAttempts = 0;
                 expressionBaselineReady = false;
             });
             if (!closeQueued) {
@@ -1680,6 +2425,7 @@ public final class OverlayService extends Service {
         }
         neutralBlendshapeBaseline.clear();
         neutralCalibrationFrames = 0;
+        neutralCalibrationAttempts = 0;
         expressionBaselineReady = false;
         poseCalibrationFrames = 0;
         poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
@@ -1706,8 +2452,52 @@ public final class OverlayService extends Service {
     }
 
     private void stopMedia() {
+        if (faceOrientationListener != null) faceOrientationListener.disable();
+        pendingDeviceOrientationDegrees = -1;
+        pendingDeviceOrientationSinceMs = 0L;
         stopMicrophone();
         stopCameraCapture();
+    }
+
+    private void neutralizeFaceAfterTrackingLoss() {
+        synchronized (faceTrackingLock) {
+            // Keep the last head pose, but release stale eyelid/expression values quickly.
+            // Tracking stays active so the engine's filter moves to this safe neutral pose.
+            lastFaceTrackingEnabled = true;
+            lastLeftEyeOpen = 0.78f;
+            lastRightEyeOpen = 0.78f;
+            lastFaceGazeX = 0.0f;
+            lastFaceGazeY = 0.0f;
+            lastMouthOpen = 0.0f;
+            lastMouthForm = 0.0f;
+            lastBrowLeft = 0.0f;
+            lastBrowRight = 0.0f;
+            lastEyeSquintLeft = 0.0f;
+            lastEyeSquintRight = 0.0f;
+            lastCheekPuff = 0.0f;
+            lastFaceSmoothing = 0.0f;
+            publishFaceTrackingLocked();
+        }
+    }
+
+    private void freezePoseAndCloseEyes() {
+        synchronized (faceTrackingLock) {
+            // Keep the last head direction so the avatar does not snap back to
+            // its default pose when the camera is disabled or briefly loses the face.
+            lastFaceTrackingEnabled = false;
+            // Keep a neutral half-open gaze on tracking loss instead of forcing
+            // both eyelids shut. Preserve a more-open last pose when available.
+            lastLeftEyeOpen = Math.max(0.5f, lastLeftEyeOpen);
+            lastRightEyeOpen = Math.max(0.5f, lastRightEyeOpen);
+            lastMouthOpen = 0.0f;
+            lastMouthForm = 0.0f;
+            lastBrowLeft = 0.0f;
+            lastBrowRight = 0.0f;
+            lastEyeSquintLeft = 0.0f;
+            lastEyeSquintRight = 0.0f;
+            lastCheekPuff = 0.0f;
+            publishFaceTrackingLocked();
+        }
     }
 
     private void updateNativeFaceTracking(boolean enabled, float yaw, float pitch, float roll,
@@ -1740,11 +2530,14 @@ public final class OverlayService extends Service {
     /** Must be called while holding faceTrackingLock. */
     private void publishFaceTrackingLocked() {
         if (!nativeLoaded) return;
-        boolean enabled = lastFaceTrackingEnabled || touchGazeEnabled;
+        boolean enabled = lastFaceTrackingEnabled;
         float gazeX = touchGazeEnabled ? touchGazeX : lastFaceGazeX;
         float gazeY = touchGazeEnabled ? touchGazeY : lastFaceGazeY;
+        // When microphone lip-sync is active, facial jaw estimates must not
+        // compete with the audio channel. Audio remains the sole mouth driver.
+        float faceMouthOpen = micRunning ? 0.0f : lastMouthOpen;
         nativeSetFaceTracking(enabled, lastYaw, lastPitch, lastRoll,
-                lastLeftEyeOpen, lastRightEyeOpen, gazeX, gazeY, lastMouthOpen,
+                lastLeftEyeOpen, lastRightEyeOpen, gazeX, gazeY, faceMouthOpen,
                 lastMouthForm, lastBrowLeft, lastBrowRight,
                 lastEyeSquintLeft, lastEyeSquintRight, lastCheekPuff, lastFaceSmoothing);
     }
@@ -1799,7 +2592,19 @@ public final class OverlayService extends Service {
             try { unregisterComponentCallbacks(orientationCallbacks); } catch (RuntimeException ignored) { }
             orientationCallbacks = null;
         }
+        if (displayManager != null && displayRotationListener != null) {
+            try { displayManager.unregisterDisplayListener(displayRotationListener); }
+            catch (RuntimeException error) {
+                VtuberLog.w("CameraOrientation", "Could not unregister display listener: " + error);
+            }
+            displayRotationListener = null;
+            displayManager = null;
+        }
         diagnosticsHandler.removeCallbacks(runtimeDiagnostics);
+        if (faceOrientationListener != null) {
+            faceOrientationListener.disable();
+            faceOrientationListener = null;
+        }
         if (touchGazeReceiver != null) {
             try { unregisterReceiver(touchGazeReceiver); } catch (RuntimeException ignored) { }
             touchGazeReceiver = null;

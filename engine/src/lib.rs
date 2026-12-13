@@ -2,7 +2,9 @@ use std::{
     ffi::{CStr, c_char, c_void},
     io::{self, Cursor},
     fs,
-    path::Path,
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
     ptr::NonNull,
     sync::{
         Mutex,
@@ -10,13 +12,13 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use image::{ImageFormat, imageops::FilterType};
 use log::{error, info, warn};
 use mocari::{
-    Breath, EyeBlink, LipSync, ModelAnimator, MotionManager, MotionPlayer, MotionPriority,
+    Breath, EyeBlink, ExpressionPlayer, LipSync, ModelAnimator, MotionManager, MotionPlayer, MotionPriority,
     assets::{AssetSource, load_model_runtime_from_source},
     core::Matrix44,
     json::Physics3,
@@ -30,6 +32,7 @@ static PANIC_HOOK: Once = Once::new();
 static SURFACE_WIDTH: AtomicU32 = AtomicU32::new(220);
 static SURFACE_HEIGHT: AtomicU32 = AtomicU32::new(260);
 static LIP_SYNC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static LIP_SYNC_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FACE_TRACKING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FACE_YAW_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_PITCH_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
@@ -46,37 +49,62 @@ static FACE_EYE_SQUINT_LEFT_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_EYE_SQUINT_RIGHT_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_CHEEK_PUFF_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_SMOOTHING_BITS: AtomicU32 = AtomicU32::new(0.65f32.to_bits());
-static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(512);
-static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(64);
-static RENDER_FPS: AtomicU32 = AtomicU32::new(24);
+static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(2048);
+static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(128);
+static RENDER_FPS: AtomicU32 = AtomicU32::new(30);
+static PHYSICS_FPS: AtomicU32 = AtomicU32::new(30);
+
+enum EngineCommand {
+    PlayExpression(PathBuf),
+    PlayMotion(PathBuf),
+    StopExpressions,
+    StopMotions,
+    SetVariant { path: PathBuf, enabled: bool },
+}
+static ENGINE_COMMANDS: Mutex<Vec<EngineCommand>> = Mutex::new(Vec::new());
+static MODEL_CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 const MAX_SOURCE_TEXTURE_SIDE: u32 = 4096;
 const MAX_TOTAL_TEXTURE_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_FRAME_DELTA: f32 = 0.1;
+const MAX_PHYSICS_STEPS_PER_RENDER_FRAME: u32 = 6;
 
 struct MobileAssets {
     decode_lock: Mutex<()>,
     decoded_budget: Mutex<u64>,
     max_texture_side: u32,
     decoded_budget_limit: u64,
+    cache_dir: Option<PathBuf>,
 }
 
 impl MobileAssets {
-    fn new(max_texture_side: u32, memory_budget_mb: u32) -> Self {
+    fn new(max_texture_side: u32, memory_budget_mb: u32, cache_dir: Option<PathBuf>) -> Self {
         Self {
             decode_lock: Mutex::new(()),
             decoded_budget: Mutex::new(0),
-            max_texture_side: max_texture_side.clamp(128, 2048),
-            decoded_budget_limit: u64::from(memory_budget_mb.clamp(8, 100)) * 1024 * 1024,
+            max_texture_side: max_texture_side.clamp(128, 4096),
+            decoded_budget_limit: u64::from(memory_budget_mb.clamp(8, 256)) * 1024 * 1024,
+            cache_dir,
         }
     }
 
-    fn resize_png(&self, path: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
-        if bytes.len() < 24 || bytes.get(0..8) != Some(b"\x89PNG\r\n\x1a\n") {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid PNG header"));
+    fn reserve_decoded_budget(&self, width: u32, height: u32) -> io::Result<()> {
+        let decoded_bytes = u64::from(width).saturating_mul(u64::from(height)).saturating_mul(4);
+        let mut budget = self.decoded_budget.lock()
+            .map_err(|_| io::Error::other("texture budget lock poisoned"))?;
+        *budget = budget.saturating_add(decoded_bytes);
+        if *budget > self.decoded_budget_limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("model textures exceed {} MiB decoded budget", self.decoded_budget_limit / (1024 * 1024)),
+            ));
         }
-        let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap_or([0; 4]));
-        let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap_or([0; 4]));
+        Ok(())
+    }
+
+    fn resize_png(&self, path: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+        let (width, height) = png_dimensions(&bytes)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid PNG header"))?;
         if width == 0 || height == 0 || width > MAX_SOURCE_TEXTURE_SIDE || height > MAX_SOURCE_TEXTURE_SIDE {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -86,8 +114,37 @@ impl MobileAssets {
 
         let _serial = self.decode_lock.lock()
             .map_err(|_| io::Error::other("texture decode lock poisoned"))?;
-
         let largest = width.max(height);
+
+        // Only resized images are cached. The cache key includes the source bytes,
+        // source path and target size, so replacing a texture or changing quality
+        // automatically produces a different entry.
+        let cache_path = if largest > self.max_texture_side {
+            self.cache_dir.as_ref().map(|directory| {
+                let mut hasher = DefaultHasher::new();
+                path.hash(&mut hasher);
+                self.max_texture_side.hash(&mut hasher);
+                bytes.hash(&mut hasher);
+                directory.join("vtuberdroid-textures-v1")
+                    .join(format!("{:016x}.png", hasher.finish()))
+            })
+        } else {
+            None
+        };
+
+        if let Some(cache_path) = cache_path.as_ref() {
+            if let Ok(cached) = fs::read(cache_path) {
+                if let Some((cached_width, cached_height)) = png_dimensions(&cached) {
+                    if cached_width > 0 && cached_height > 0
+                            && cached_width.max(cached_height) <= self.max_texture_side {
+                        self.reserve_decoded_budget(cached_width, cached_height)?;
+                        info!("[assets] resized texture cache hit: {}", path.display());
+                        return Ok(cached);
+                    }
+                }
+            }
+        }
+
         let output = if largest > self.max_texture_side {
             let image = image::load_from_memory_with_format(&bytes, ImageFormat::Png)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -104,23 +161,59 @@ impl MobileAssets {
             bytes
         };
 
-        let output_image = image::ImageReader::with_format(Cursor::new(&output), ImageFormat::Png)
-            .into_dimensions()
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        let decoded_bytes = u64::from(output_image.0)
-            .saturating_mul(u64::from(output_image.1))
-            .saturating_mul(4);
-        let mut budget = self.decoded_budget.lock()
-            .map_err(|_| io::Error::other("texture budget lock poisoned"))?;
-        *budget = budget.saturating_add(decoded_bytes);
-        if *budget > self.decoded_budget_limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("model textures exceed {} MiB decoded budget", self.decoded_budget_limit / (1024 * 1024)),
-            ));
+        let (output_width, output_height) = png_dimensions(&output)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "resized PNG header is invalid"))?;
+        self.reserve_decoded_budget(output_width, output_height)?;
+
+        if let Some(cache_path) = cache_path {
+            if let Some(parent) = cache_path.parent() {
+                if fs::create_dir_all(parent).is_ok() {
+                    let temporary = cache_path.with_extension(format!("png.tmp-{}", std::process::id()));
+                    if fs::write(&temporary, &output).is_ok() {
+                        if fs::rename(&temporary, &cache_path).is_err() {
+                            let _ = fs::remove_file(&temporary);
+                        } else {
+                            trim_resized_texture_cache(parent);
+                            info!("[assets] wrote resized texture cache: {}", path.display());
+                        }
+                    }
+                }
+            }
         }
 
         Ok(output)
+    }
+}
+
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || bytes.get(0..8) != Some(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    Some((
+        u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?),
+        u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?),
+    ))
+}
+
+fn trim_resized_texture_cache(directory: &Path) {
+    const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+    const TARGET_CACHE_BYTES: u64 = 192 * 1024 * 1024;
+    let Ok(entries) = fs::read_dir(directory) else { return; };
+    let mut files = Vec::new();
+    let mut total = 0_u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() { continue; }
+        let Ok(metadata) = entry.metadata() else { continue; };
+        let size = metadata.len();
+        total = total.saturating_add(size);
+        files.push((metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH), size, path));
+    }
+    if total <= MAX_CACHE_BYTES { return; }
+    files.sort_by_key(|entry| entry.0);
+    for (_, size, path) in files {
+        if total <= TARGET_CACHE_BYTES { break; }
+        if fs::remove_file(path).is_ok() { total = total.saturating_sub(size); }
     }
 }
 
@@ -136,8 +229,10 @@ impl AssetSource for MobileAssets {
 }
 
 struct LoadedAvatar {
+    model_dir: PathBuf,
     runtime: mocari::ModelRuntime,
     animator: ModelAnimator,
+    variants: Vec<(PathBuf, ExpressionPlayer)>,
     textures: Vec<WgpuTexture>,
     renderer: WgpuModelRenderer,
     transform: Matrix44,
@@ -158,6 +253,9 @@ struct Engine {
     avatar: LoadedAvatar,
     last_frame: Instant,
     smoothed_face: [f32; 14],
+    previous_face_target: [f32; 14],
+    face_derivative: [f32; 14],
+    physics_accumulator: f32,
 }
 
 impl Engine {
@@ -280,6 +378,9 @@ impl Engine {
             avatar,
             last_frame: Instant::now(),
             smoothed_face: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            previous_face_target: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            face_derivative: [0.0; 14],
+            physics_accumulator: 0.0,
         })
     }
 
@@ -292,9 +393,11 @@ impl Engine {
         height: u32,
         model_path: &Path,
     ) -> Result<LoadedAvatar, String> {
+        let cache_dir = MODEL_CACHE_DIR.lock().ok().and_then(|directory| directory.clone());
         let source = MobileAssets::new(
             TEXTURE_SIDE.load(Ordering::Relaxed),
             TEXTURE_BUDGET_MB.load(Ordering::Relaxed),
+            cache_dir,
         );
         let loaded = load_model_runtime_from_source(model_path, &source)
             .map_err(|e| format!("model load failed: {e}"))?;
@@ -331,20 +434,12 @@ impl Engine {
         }).collect::<Result<Vec<_>, _>>()?;
         drop(loaded);
 
-        let mut expressions = mocari::ExpressionManager::new();
-        if let Some(reference) = runtime.model().expressions().first() {
-            match load_expression(model_dir.join(reference.file())) {
-                Ok(expression) => expressions.play(expression),
-                Err(error) => warn!(
-                    "[engine] default expression '{}' could not be loaded: {}",
-                    reference.name(), error
-                ),
-            }
-        }
+        // model3.json lists toggleable expressions, not a guaranteed neutral default.
+        // Keep the manager empty until the user explicitly selects an expression.
 
         let mut animator = ModelAnimator {
             motions: MotionManager::new(),
-            expressions,
+            expressions: mocari::ExpressionManager::new(),
             eye_blink: Some(EyeBlink::default()),
             breath: Some(Breath::default()),
             look_at: None,
@@ -358,8 +453,9 @@ impl Engine {
         {
             if let Some(reference) = references.first() {
                 if let Ok(motion) = load_motion(model_dir.join(reference.file())) {
-                    // Most exported idle motions are intended to loop.
-                    let mut player = MotionPlayer::with_looping(motion, true);
+                    // Respect the motion3.json Loop flag instead of forcing every
+                    // model's first idle/fallback motion into an endless loop.
+                    let mut player = MotionPlayer::new(motion);
                     player.apply_reference(reference);
                     let _ = animator.motions.play(player, MotionPriority::Idle);
                 }
@@ -379,9 +475,38 @@ impl Engine {
             "ParamMouthForm", "ParamBrowLY", "ParamBrowRY",
             "ParamEyeLSmile", "ParamEyeRSmile", "ParamCheek",
         ];
-        let face_parameter_indices = face_parameter_ids.map(|id| runtime.parameter_index(id));
+        // Preserve the Cubism standard IDs as first choice, but accept common
+        // artist naming variants when a model does not use the standard spelling.
+        let face_parameter_aliases: [&[&str]; 14] = [
+            &["ParamAngleX", "AngleX", "HeadAngleX"],
+            &["ParamAngleY", "AngleY", "HeadAngleY"],
+            &["ParamAngleZ", "AngleZ", "HeadAngleZ", "HeadRoll"],
+            &["ParamEyeBallX", "EyeBallX", "EyeX"],
+            &["ParamEyeBallY", "EyeBallY", "EyeY"],
+            &["ParamEyeLOpen", "EyeLOpen", "EyeLeftOpen"],
+            &["ParamEyeROpen", "EyeROpen", "EyeRightOpen"],
+            &["ParamMouthOpenY", "MouthOpenY", "MouthOpen"],
+            &["ParamMouthForm", "MouthForm"],
+            &["ParamBrowLY", "BrowLY", "BrowLeftY"],
+            &["ParamBrowRY", "BrowRY", "BrowRightY"],
+            &["ParamEyeLSmile", "EyeLSmile", "EyeLeftSmile"],
+            &["ParamEyeRSmile", "EyeRSmile", "EyeRightSmile"],
+            &["ParamCheek", "Cheek", "CheekPuff"],
+        ];
+        let face_parameter_indices = face_parameter_aliases
+            .map(|aliases| resolve_parameter_index(runtime.parameter_ids(), aliases));
+        info!("[ModelDiagnostics] model={} parameter_count={} parameters={}",
+            model_path.display(), runtime.parameter_ids().len(), runtime.parameter_ids().join(", "));
+        info!("[ModelDiagnostics] physics3={} expressions={} motion_groups={}",
+            model_physics_loaded, runtime.model().expressions().len(), runtime.model().motions().len());
         let body_parameter_ids = ["ParamBodyAngleX", "ParamBodyAngleY", "ParamBodyAngleZ"];
-        let body_parameter_indices = body_parameter_ids.map(|id| runtime.parameter_index(id));
+        let body_parameter_aliases: [&[&str]; 3] = [
+            &["ParamBodyAngleX", "BodyAngleX"],
+            &["ParamBodyAngleY", "BodyAngleY"],
+            &["ParamBodyAngleZ", "BodyAngleZ"],
+        ];
+        let body_parameter_indices = body_parameter_aliases
+            .map(|aliases| resolve_parameter_index(runtime.parameter_ids(), aliases));
         for (id, index) in body_parameter_ids.iter().zip(body_parameter_indices.iter()) {
             match index {
                 Some(position) => info!("[Physics] Generic body inertia mapped {} to parameter {}", id, position),
@@ -401,8 +526,10 @@ impl Engine {
         runtime.update_meshes().ok_or_else(|| "model mesh initialization failed".to_string())?;
 
         Ok(LoadedAvatar {
+            model_dir,
             runtime,
             animator,
+            variants: Vec::new(),
             textures,
             renderer,
             transform,
@@ -434,12 +561,169 @@ impl Engine {
         }
     }
 
-    fn render_frame(&mut self, delta: f32) -> Result<(), String> {
-        if let Some(lip_sync) = self.avatar.animator.lip_sync.as_mut() {
-            lip_sync.set_level(f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed)));
+    fn process_pending_commands(&mut self) {
+        let commands = match ENGINE_COMMANDS.lock() {
+            Ok(mut pending) => std::mem::take(&mut *pending),
+            Err(poisoned) => {
+                warn!("[engine] command queue lock was poisoned; recovering pending commands");
+                std::mem::take(&mut *poisoned.into_inner())
+            }
+        };
+        if commands.is_empty() { return; }
+
+        let model_root = match self.avatar.model_dir.canonicalize() {
+            Ok(path) => path,
+            Err(error) => {
+                warn!("[engine] cannot resolve model directory for animation commands: {error}");
+                return;
+            }
+        };
+
+        for command in commands {
+            match command {
+                EngineCommand::StopExpressions => self.avatar.animator.expressions.stop_all(),
+                EngineCommand::StopMotions => self.avatar.animator.motions.stop_all(),
+                EngineCommand::SetVariant { path: requested, enabled } => {
+                    let path = match requested.canonicalize() {
+                        Ok(path) if path.starts_with(&model_root) => path,
+                        Ok(_) => {
+                            warn!("[engine] rejected variant path outside the active model folder");
+                            continue;
+                        }
+                        Err(error) => {
+                            warn!("[engine] variant file cannot be opened: {error}");
+                            continue;
+                        }
+                    };
+                    let is_expression_asset = path.file_name()
+                        .and_then(|name| name.to_str())
+                        .map(|name| name.to_ascii_lowercase().ends_with(".exp3.json"))
+                        .unwrap_or(false);
+                    if !is_expression_asset {
+                        warn!("[engine] rejected variant: expected .exp3.json: {}", path.display());
+                        continue;
+                    }
+                    if !enabled {
+                        self.avatar.variants.retain(|(active_path, _)| active_path != &path);
+                        info!("[engine] disabled model variant: {}", path.display());
+                        continue;
+                    }
+                    if self.avatar.variants.iter().any(|(active_path, _)| active_path == &path) {
+                        continue;
+                    }
+                    match load_expression(&path) {
+                        Ok(expression) => {
+                            // Wardrobe/accessory layers must remain fully applied while
+                            // facial expressions continue to use their exclusive manager.
+                            let mut player = ExpressionPlayer::new(expression);
+                            let fade_in = player.expression().resolved_fade_in_time();
+                            player.tick(fade_in);
+                            self.avatar.variants.push((path.clone(), player));
+                            info!("[engine] enabled persistent model variant: {}", path.display());
+                        }
+                        Err(error) => warn!("[engine] variant load failed {}: {error}", path.display()),
+                    }
+                }
+                EngineCommand::PlayExpression(requested) => {
+                    let path = match requested.canonicalize() {
+                        Ok(path) if path.starts_with(&model_root) => path,
+                        Ok(_) => {
+                            warn!("[engine] rejected expression path outside the active model folder");
+                            continue;
+                        }
+                        Err(error) => {
+                            warn!("[engine] expression file cannot be opened: {error}");
+                            continue;
+                        }
+                    };
+                    let declared = self.avatar.runtime.model().expressions().iter().any(|reference| {
+                        model_root.join(reference.file()).canonicalize().ok().as_deref()
+                            == Some(path.as_path())
+                    });
+                    let standalone_live2d_expression = path.file_name()
+                        .and_then(|name| name.to_str())
+                        .map(|name| name.to_ascii_lowercase().ends_with(".exp3.json"))
+                        .unwrap_or(false);
+                    if !declared && !standalone_live2d_expression {
+                        warn!("[engine] rejected expression: it is neither declared by model3.json nor a standalone .exp3.json: {}", path.display());
+                        continue;
+                    }
+                    match load_expression(&path) {
+                        Ok(expression) => {
+                            info!("[engine] playing expression: {}", path.display());
+                            self.avatar.animator.expressions.play(expression);
+                        }
+                        Err(error) => warn!("[engine] expression load failed {}: {error}", path.display()),
+                    }
+                }
+                EngineCommand::PlayMotion(requested) => {
+                    let path = match requested.canonicalize() {
+                        Ok(path) if path.starts_with(&model_root) => path,
+                        Ok(_) => {
+                            warn!("[engine] rejected motion path outside the active model folder");
+                            continue;
+                        }
+                        Err(error) => {
+                            warn!("[engine] motion file cannot be opened: {error}");
+                            continue;
+                        }
+                    };
+                    let reference = self.avatar.runtime.model().motions().iter()
+                        .flat_map(|(_, references)| references.iter())
+                        .find(|reference| {
+                            model_root.join(reference.file()).canonicalize().ok().as_deref()
+                                == Some(path.as_path())
+                        });
+                    let Some(reference) = reference else {
+                        warn!("[engine] rejected motion not declared by the active model3.json: {}", path.display());
+                        continue;
+                    };
+                    match load_motion(&path) {
+                        Ok(motion) => {
+                            let mut player = MotionPlayer::new(motion);
+                            player.apply_reference(reference);
+                            if self.avatar.animator.motions.play(player, MotionPriority::Normal).is_some() {
+                                info!("[engine] playing motion: {}", path.display());
+                            } else {
+                                warn!("[engine] motion was rejected by the active priority: {}", path.display());
+                            }
+                        }
+                        Err(error) => warn!("[engine] motion load failed {}: {error}", path.display()),
+                    }
+                }
+            }
         }
-        self.avatar.animator.update(&mut self.avatar.runtime, delta)
-            .ok_or_else(|| "model update failed".to_string())?;
+    }
+
+    fn render_frame(&mut self, delta: f32) -> Result<(), String> {
+        self.process_pending_commands();
+        // Keep the Cubism frame order explicit so face tracking is applied before
+        // physics. ModelAnimator::update() performs physics and mesh generation
+        // internally; calling it here and then applying FaceTrack would advance
+        // physics twice and make it consume stale (pre-tracking) head parameters.
+        let delta = delta.clamp(0.0, MAX_FRAME_DELTA);
+        let animator = &mut self.avatar.animator;
+        let runtime = &mut self.avatar.runtime;
+        runtime.reset_parameters();
+        runtime.reset_part_opacities();
+        runtime.set_opacity(1.0);
+
+        animator.motions.tick(delta);
+        animator.motions.apply(runtime);
+        if let Some(blink) = animator.eye_blink.as_mut() {
+            blink.update(runtime, &animator.motions, delta);
+        }
+        if let Some(breath) = animator.breath.as_mut() {
+            breath.update(runtime, delta);
+        }
+        if let Some(look_at) = animator.look_at.as_mut() {
+            look_at.update(runtime, delta);
+        }
+        if let Some(lip_sync) = animator.lip_sync.as_mut() {
+            lip_sync.set_level(f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed)));
+            lip_sync.apply(runtime);
+        }
+        runtime.apply_parameter_overrides();
 
         // Face values are normalized and calibrated in the Android FaceTrack worker.
         // Keep each side independent so asymmetrical facial expressions survive JNI.
@@ -461,7 +745,18 @@ impl Engine {
         ];
         let smoothing = f32::from_bits(FACE_SMOOTHING_BITS.load(Ordering::Relaxed))
             .clamp(0.0, 0.95);
-        let alpha = (1.0 - smoothing).clamp(0.02, 1.0);
+        let face_active = FACE_TRACKING_ACTIVE.load(Ordering::Relaxed);
+        // One Euro filtering (inspired by OpenVT's modular tracking pipeline):
+        // slow motion is smoothed strongly; fast intentional motion raises the
+        // cutoff so head turns remain responsive. Normalize angle channels so
+        // the same filter constants work for degrees and blendshape values.
+        let filter_dt = delta.clamp(0.001, 0.10);
+        let min_cutoff = if face_active {
+            1.2 + (1.0 - smoothing) * 2.0
+        } else {
+            0.35
+        };
+        let beta = if face_active { 0.8 } else { 0.0 };
         for (position, (current, target)) in self.smoothed_face.iter_mut().zip(targets).enumerate() {
             if !target.is_finite() {
                 continue;
@@ -471,16 +766,29 @@ impl Engine {
                 3..=4 | 8..=10 => (-1.0, 1.0),
                 _ => (0.0, 1.0),
             };
-            *current += (target.clamp(minimum, maximum) - *current) * alpha;
+            let bounded_target = target.clamp(minimum, maximum);
+            let channel_scale = if position <= 2 { 60.0 } else { 1.0 };
+            let normalized_target = bounded_target / channel_scale;
+            let normalized_previous = self.previous_face_target[position] / channel_scale;
+            let derivative = (normalized_target - normalized_previous) / filter_dt;
+            self.previous_face_target[position] = bounded_target;
+            let derivative_alpha = one_euro_alpha(filter_dt, 1.0);
+            self.face_derivative[position] +=
+                (derivative - self.face_derivative[position]) * derivative_alpha;
+            let cutoff = min_cutoff + beta * self.face_derivative[position].abs();
+            let alpha = one_euro_alpha(filter_dt, cutoff);
+            *current += (bounded_target - *current) * alpha;
         }
 
         let yaw = self.smoothed_face[0] * 0.5;
         let pitch = self.smoothed_face[1] * -0.5;
         let roll = self.smoothed_face[2] * -0.5;
-        let face_active = FACE_TRACKING_ACTIVE.load(Ordering::Relaxed);
         let lip_level = f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed))
             .clamp(0.0, 1.0);
-        let mouth_open = self.smoothed_face[7].clamp(0.0, 1.0).max(lip_level);
+        // The microphone owns mouth opening exclusively while active, including
+        // silence. Otherwise the calibrated face-jaw channel is authoritative.
+        let mouth_open = resolve_mouth_open(
+            self.smoothed_face[7], lip_level, LIP_SYNC_ACTIVE.load(Ordering::Relaxed));
         let values = [
             yaw, pitch, roll,
             self.smoothed_face[3].clamp(-1.0, 1.0),
@@ -497,16 +805,66 @@ impl Engine {
         ];
         for (position, (index, value)) in self.avatar.face_parameter_indices.iter()
                 .zip(values).enumerate() {
-            // When no face is present, retain native blinking and audio lip-sync.
-            if !face_active && position >= 5 {
+            // With no camera session, let the model's procedural blink run until
+            // the smoothed eyelid target has actually transitioned toward closed.
+            if !face_active && (position == 5 || position == 6)
+                    && self.smoothed_face[position] > 0.5 {
                 continue;
             }
             if let Some(parameter_index) = index {
-                self.avatar.runtime.set_parameter_by_index(*parameter_index, value);
+                runtime.set_parameter_by_index(*parameter_index, value);
             }
         }
+        // Layer explicitly selected Cubism expressions over current face tracking.
+        // This lets exp3.json additive/multiply/overwrite blends affect the live pose
+        // instead of being erased by FaceTrack on every rendered frame.
+        animator.expressions.tick(delta);
+        animator.expressions.apply(runtime);
+        // Blend the live smile/brow/squint channels with a selected exp3 expression
+        // instead of letting either source completely suppress the other.
+        let expression_active = !animator.expressions.is_empty();
+        for position in 8..14 {
+            if let Some(parameter_index) = self.avatar.face_parameter_indices[position] {
+                let tracked_value = values[position];
+                if face_active && expression_active {
+                    let current = runtime.parameter_value_by_index(parameter_index)
+                        .unwrap_or(tracked_value);
+                    runtime.set_parameter_by_index(
+                        parameter_index, current + (tracked_value - current) * 0.5);
+                } else if face_active {
+                    runtime.set_parameter_by_index(parameter_index, tracked_value);
+                }
+            }
+        }
+        // Keep live head pose, gaze, eyelids and mouth opening authoritative after
+        // expression blending. This prevents an exp3.json from freezing eye tracking
+        // or cancelling microphone lip-sync while still allowing expressions to
+        // animate brows, mouth shape, eye-smile and custom model parameters.
+        for (position, (index, value)) in self.avatar.face_parameter_indices.iter()
+                .zip(values).enumerate() {
+            if position > 7 { break; }
+            if !face_active && (position == 5 || position == 6)
+                    && self.smoothed_face[position] > 0.5 {
+                continue;
+            }
+            if let Some(parameter_index) = index {
+                runtime.set_parameter_by_index(*parameter_index, value);
+            }
+        }
+        // Independent wardrobe/accessory layers are applied after face tracking and
+        // facial expressions. runtime.reset_parameters() at frame start prevents
+        // additive exp3 values from accumulating between frames.
+        for (_, variant) in &self.avatar.variants {
+            variant.apply(runtime);
+        }
         // Apply model-authored Cubism physics when the model includes physics3.json.
-        self.avatar.runtime.apply_physics(delta);
+        let physics_step = 1.0 / PHYSICS_FPS.load(Ordering::Relaxed).clamp(10, 60) as f32;
+        self.physics_accumulator = (self.physics_accumulator + delta)
+            .min(physics_step * MAX_PHYSICS_STEPS_PER_RENDER_FRAME as f32);
+        let physics_updates = take_physics_steps(&mut self.physics_accumulator, physics_step);
+        for _ in 0..physics_updates {
+            runtime.apply_physics(physics_step);
+        }
 
         // Fallback body inertia for models without a physics3.json. This does
         // not invent hair rigging: it drives the standard body-angle parameters
@@ -530,13 +888,14 @@ impl Engine {
                 (self.avatar.body_spring[axis] + self.avatar.body_velocity[axis] * dt)
                     .clamp(-10.0, 10.0);
             if let Some(parameter_index) = self.avatar.body_parameter_indices[axis] {
-                self.avatar.runtime.set_parameter_by_index(
+                runtime.set_parameter_by_index(
                     parameter_index, self.avatar.body_spring[axis]);
             }
         }
         }
 
-        self.avatar.runtime.update_meshes()
+        runtime.apply_pose(delta);
+        runtime.update_meshes()
             .ok_or_else(|| "face tracking mesh update failed".to_string())?;
 
         let frame = match self.surface.get_current_texture() {
@@ -596,6 +955,168 @@ impl Engine {
     }
 }
 
+fn resolve_parameter_index(parameter_ids: &[String], aliases: &[&str]) -> Option<usize> {
+    // Prefer exact standard IDs before case-insensitive aliases.
+    for alias in aliases {
+        if let Some(index) = parameter_ids.iter().position(|id| id.as_str() == *alias) {
+            return Some(index);
+        }
+    }
+    for alias in aliases {
+        if let Some(index) = parameter_ids.iter().position(|id| id.eq_ignore_ascii_case(*alias)) {
+            return Some(index);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod parameter_mapping_tests {
+    use super::{
+        MAX_PHYSICS_STEPS_PER_RENDER_FRAME,
+        model_fit_scale,
+        one_euro_alpha,
+        resolve_mouth_open,
+        resolve_parameter_index,
+        take_physics_steps,
+    };
+
+    #[test]
+    fn active_microphone_exclusively_owns_mouth_even_during_silence() {
+        assert_eq!(resolve_mouth_open(0.9, 0.0, true), 0.0);
+        assert_eq!(resolve_mouth_open(0.2, 0.7, true), 0.7);
+    }
+
+    #[test]
+    fn disabling_microphone_restores_face_mouth_control() {
+        assert_eq!(resolve_mouth_open(0.65, 0.9, false), 0.65);
+    }
+
+    #[test]
+    fn one_euro_alpha_increases_with_motion_cutoff() {
+        let slow = one_euro_alpha(1.0 / 30.0, 1.2);
+        let fast = one_euro_alpha(1.0 / 30.0, 5.0);
+        assert!(fast > slow);
+        assert!(slow > 0.0 && fast < 1.0);
+    }
+
+    #[test]
+    fn one_euro_alpha_is_frame_time_aware() {
+        let thirty_fps = one_euro_alpha(1.0 / 30.0, 2.0);
+        let sixty_fps = one_euro_alpha(1.0 / 60.0, 2.0);
+        assert!(thirty_fps > sixty_fps);
+    }
+
+    #[test]
+    fn standard_parameter_id_has_priority() {
+        let ids = vec!["AngleX".to_string(), "ParamAngleX".to_string()];
+        assert_eq!(resolve_parameter_index(&ids, &["ParamAngleX", "AngleX"]), Some(1));
+    }
+
+    #[test]
+    fn common_artist_alias_is_resolved_case_insensitively() {
+        let ids = vec!["headroll".to_string()];
+        assert_eq!(resolve_parameter_index(&ids, &["ParamAngleZ", "HeadRoll"]), Some(0));
+    }
+
+    #[test]
+    fn missing_parameter_is_not_guessed() {
+        let ids = vec!["ParamAngleX".to_string()];
+        assert_eq!(resolve_parameter_index(&ids, &["ParamAngleZ", "HeadRoll"]), None);
+    }
+
+    #[test]
+    fn portrait_viewport_fits_a_wide_model_without_horizontal_cropping() {
+        let aspect = 1080.0 / 2460.0;
+        let (scale_x, scale_y) = model_fit_scale(5.0, 2.0, aspect).unwrap();
+        assert!(5.0 * scale_x <= 1.85 + 0.0001);
+        assert!(2.0 * scale_y <= 1.85 + 0.0001);
+        assert!((5.0 * scale_x - 1.85).abs() < 0.0001);
+    }
+
+    #[test]
+    fn landscape_viewport_fits_a_tall_model_without_vertical_cropping() {
+        let aspect = 2460.0 / 1080.0;
+        let (scale_x, scale_y) = model_fit_scale(2.0, 5.0, aspect).unwrap();
+        assert!(2.0 * scale_x <= 1.85 + 0.0001);
+        assert!(5.0 * scale_y <= 1.85 + 0.0001);
+        assert!((5.0 * scale_y - 1.85).abs() < 0.0001);
+    }
+
+    #[test]
+    fn invalid_model_bounds_do_not_create_a_transform() {
+        assert!(model_fit_scale(0.0, 2.0, 0.5).is_none());
+        assert!(model_fit_scale(2.0, f32::NAN, 0.5).is_none());
+        assert!(model_fit_scale(2.0, 2.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn physics_at_sixty_fps_keeps_up_with_ten_fps_rendering() {
+        let step = 1.0 / 60.0;
+        let mut accumulator = 0.1;
+        let updates = take_physics_steps(&mut accumulator, step);
+        assert_eq!(updates, MAX_PHYSICS_STEPS_PER_RENDER_FRAME);
+        assert!(accumulator < 0.0001);
+    }
+
+    #[test]
+    fn lower_physics_rate_accumulates_between_render_frames() {
+        let step = 1.0 / 30.0;
+        let mut accumulator = 1.0 / 60.0;
+        assert_eq!(take_physics_steps(&mut accumulator, step), 0);
+        accumulator += 1.0 / 60.0;
+        assert_eq!(take_physics_steps(&mut accumulator, step), 1);
+        assert!(accumulator < 0.0001);
+    }
+}
+
+fn resolve_mouth_open(face_level: f32, microphone_level: f32, microphone_active: bool) -> f32 {
+    if microphone_active {
+        microphone_level.clamp(0.0, 1.0)
+    } else {
+        face_level.clamp(0.0, 1.0)
+    }
+}
+
+fn one_euro_alpha(delta_seconds: f32, cutoff_hz: f32) -> f32 {
+    let dt = delta_seconds.clamp(0.001, 0.10);
+    let cutoff = cutoff_hz.clamp(0.01, 20.0);
+    let tau = 1.0 / (std::f32::consts::TAU * cutoff);
+    dt / (dt + tau)
+}
+
+fn model_fit_scale(model_width: f32, model_height: f32, aspect: f32) -> Option<(f32, f32)> {
+    if !model_width.is_finite() || !model_height.is_finite() || !aspect.is_finite()
+        || model_width <= 0.0 || model_height <= 0.0 || aspect <= 0.0 {
+        return None;
+    }
+
+    // Matrix x/y scale must preserve the model's pixel aspect ratio:
+    // scale_x = scale_y / (screen_width / screen_height).
+    // In portrait, the maximum allowed vertical scale for width fitting is
+    // 1.85 * aspect / model_width (not 1.85 / (model_width * aspect)).
+    let fit_y = 1.85 / model_height;
+    let fit_x = 1.85 * aspect / model_width;
+    let scale_y = fit_x.min(fit_y);
+    let scale_x = scale_y / aspect;
+    Some((scale_x, scale_y))
+}
+
+fn take_physics_steps(accumulator: &mut f32, step: f32) -> u32 {
+    if !step.is_finite() || step <= 0.0 || !accumulator.is_finite() {
+        *accumulator = 0.0;
+        return 0;
+    }
+
+    let mut updates = 0;
+    while *accumulator + 0.000_001 >= step
+        && updates < MAX_PHYSICS_STEPS_PER_RENDER_FRAME {
+        *accumulator = (*accumulator - step).max(0.0);
+        updates += 1;
+    }
+    updates
+}
+
 fn fit_model_matrix(
     meshes: &[mocari::moc3::Moc3DrawableMesh],
     width: u32,
@@ -616,11 +1137,8 @@ fn fit_model_matrix(
         || model_width <= 0.0 || model_height <= 0.0 {
         return None;
     }
-    let aspect = width as f32 / height.max(1) as f32;
-    let fit_y = 1.85 / model_height;
-    let fit_x = 1.85 / (model_width * aspect);
-    let scale_y = fit_x.min(fit_y);
-    let scale_x = scale_y / aspect;
+    let aspect = width.max(1) as f32 / height.max(1) as f32;
+    let (scale_x, scale_y) = model_fit_scale(model_width, model_height, aspect)?;
     let center_x = (min_x + max_x) * 0.5;
     let center_y = (min_y + max_y) * 0.5;
     let mut matrix = Matrix44::identity();
@@ -673,7 +1191,7 @@ pub extern "C" fn vtuber_engine_run(
 
         while ENGINE_SESSION.load(Ordering::Acquire) == session {
             let frame_start = Instant::now();
-            let target_fps = RENDER_FPS.load(Ordering::Relaxed).clamp(10, 30) as u64;
+            let target_fps = RENDER_FPS.load(Ordering::Relaxed).clamp(10, 60) as u64;
             let frame_interval = Duration::from_nanos(1_000_000_000 / target_fps);
             let next_width = SURFACE_WIDTH.load(Ordering::Relaxed).max(1);
             let next_height = SURFACE_HEIGHT.load(Ordering::Relaxed).max(1);
@@ -728,6 +1246,11 @@ pub extern "C" fn vtuber_engine_set_lip_sync(level: f32) {
 }
 
 #[no_mangle]
+pub extern "C" fn vtuber_engine_set_lip_sync_active(active: bool) {
+    LIP_SYNC_ACTIVE.store(active, Ordering::Relaxed);
+}
+
+#[no_mangle]
 pub extern "C" fn vtuber_engine_set_face_tracking(
     enabled: bool, yaw: f32, pitch: f32, roll: f32,
     left_eye_open: f32, right_eye_open: f32,
@@ -755,10 +1278,68 @@ pub extern "C" fn vtuber_engine_set_face_tracking(
 }
 
 #[no_mangle]
+pub extern "C" fn vtuber_engine_play_expression(path: *const c_char) {
+    if path.is_null() { return; }
+    let value = unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned();
+    if value.trim().is_empty() { return; }
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::PlayExpression(PathBuf::from(value)));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_play_motion(path: *const c_char) {
+    if path.is_null() { return; }
+    let value = unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned();
+    if value.trim().is_empty() { return; }
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::PlayMotion(PathBuf::from(value)));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_stop_expressions() {
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::StopExpressions);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_stop_motions() {
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::StopMotions);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_variant(path: *const c_char, enabled: bool) {
+    if path.is_null() { return; }
+    let value = unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned();
+    if value.trim().is_empty() { return; }
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::SetVariant {
+            path: PathBuf::from(value),
+            enabled,
+        });
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_cache_directory(path: *const c_char) {
+    if path.is_null() { return; }
+    let value = unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned();
+    if value.trim().is_empty() { return; }
+    if let Ok(mut directory) = MODEL_CACHE_DIR.lock() {
+        *directory = Some(PathBuf::from(value));
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn vtuber_engine_set_texture_config(
-    max_texture_side: u32, memory_budget_mb: u32, render_fps: u32,
+    max_texture_side: u32, memory_budget_mb: u32, render_fps: u32, physics_fps: u32,
 ) {
-    TEXTURE_SIDE.store(max_texture_side.clamp(128, 2048), Ordering::Relaxed);
-    TEXTURE_BUDGET_MB.store(memory_budget_mb.clamp(8, 100), Ordering::Relaxed);
-    RENDER_FPS.store(render_fps.clamp(10, 30), Ordering::Relaxed);
+    TEXTURE_SIDE.store(max_texture_side.clamp(128, 4096), Ordering::Relaxed);
+    TEXTURE_BUDGET_MB.store(memory_budget_mb.clamp(8, 256), Ordering::Relaxed);
+    RENDER_FPS.store(render_fps.clamp(10, 60), Ordering::Relaxed);
+    PHYSICS_FPS.store(physics_fps.clamp(10, 60), Ordering::Relaxed);
 }
