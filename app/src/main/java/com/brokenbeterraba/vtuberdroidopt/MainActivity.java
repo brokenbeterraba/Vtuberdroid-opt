@@ -937,10 +937,8 @@ public final class MainActivity extends Activity {
         i.putExtra(OverlayService.EXTRA_MODEL, selectedModelPath);
         startServiceCompat(i);
         overlayStarted = true;
-        if (AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true)
-                && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            sendBoolean(OverlayService.ACTION_CAMERA, true);
-        }
+        // ACTION_START opens the camera itself when the saved camera preference is enabled.
+        // Do not send a second ACTION_CAMERA here: it would restart the new session twice.
         status.setText("Inicializando modelo: " + new File(selectedModelPath).getName());
     }
 
