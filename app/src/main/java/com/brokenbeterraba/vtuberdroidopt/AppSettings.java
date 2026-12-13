@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 public final class AppSettings {
     private static final String PREFS = "vtuberdroid_advanced";
     public static final String CAMERA_FACING = "camera_facing";
+    public static final String APP_THEME = "app_theme";
     public static final String CAMERA_SIZE = "camera_size";
     public static final String CAMERA_FPS = "camera_fps";
     public static final String RENDER_FPS = "render_fps";
@@ -34,6 +35,20 @@ public final class AppSettings {
     public static final String FACE_TRACKING_CONFIDENCE = "face_tracking_confidence";
 
     private AppSettings() { }
+
+    /**
+     * The 0.20 stable FaceTrack restore defaults to the selfie camera once.
+     * Preserve all other user preferences; the facing can still be changed in settings.
+     */
+    public static void migrateStable020CameraDefault(Context context) {
+        SharedPreferences preferences = prefs(context);
+        if (!preferences.getBoolean("facetrack_stable_020_camera_default_applied", false)) {
+            preferences.edit()
+                    .putString(CAMERA_FACING, "front")
+                    .putBoolean("facetrack_stable_020_camera_default_applied", true)
+                    .apply();
+        }
+    }
     public static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
@@ -64,10 +79,10 @@ public final class AppSettings {
     public static int renderFps(Context c) { return parseStringInt(c, RENDER_FPS, 30); }
     public static int physicsFps(Context c) { return parseStringInt(c, PHYSICS_FPS, 30); }
     public static int textureSide(Context c) { return parseStringInt(c, TEXTURE_SIDE, 2048); }
-    public static int textureBudget(Context c) { return Math.min(256, Math.max(8, parseStringInt(c, TEXTURE_BUDGET, 128))); }
+    public static int textureBudget(Context c) { return Math.min(100, Math.max(16, parseStringInt(c, TEXTURE_BUDGET, 64))); }
     public static float headSensitivity(Context c) { return integer(c, SENSITIVITY_HEAD, 150) / 100.0f; }
     public static float pitchSensitivity(Context c) { return integer(c, SENSITIVITY_PITCH, 175) / 100.0f; }
-    public static float blinkSensitivity(Context c) { return integer(c, SENSITIVITY_BLINK, 165) / 100.0f; }
+    public static float blinkSensitivity(Context c) { return integer(c, SENSITIVITY_BLINK, 100) / 100.0f; }
     public static float mouthSensitivity(Context c) { return integer(c, SENSITIVITY_MOUTH, 150) / 100.0f; }
     public static float gazeSensitivity(Context c) { return integer(c, SENSITIVITY_GAZE, 135) / 100.0f; }
     public static float expressionSensitivity(Context c) { return integer(c, SENSITIVITY_EXPRESSION, 160) / 100.0f; }
