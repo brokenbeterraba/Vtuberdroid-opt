@@ -151,8 +151,8 @@ Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetTextureConfig(
     JNIEnv* /* env */, jobject /* thiz */, jint max_texture_side, jint memory_budget_mb,
     jint render_fps, jint physics_fps) {
     vtuber_engine_set_texture_config(
-        static_cast<std::uint32_t>(max_texture_side > 0 ? max_texture_side : 4096),
-        static_cast<std::uint32_t>(memory_budget_mb > 0 ? memory_budget_mb : 256),
+        static_cast<std::uint32_t>(max_texture_side > 0 ? max_texture_side : 2048),
+        static_cast<std::uint32_t>(memory_budget_mb > 0 ? memory_budget_mb : 128),
         static_cast<std::uint32_t>(render_fps > 0 ? render_fps : 30),
         static_cast<std::uint32_t>(physics_fps > 0 ? physics_fps : 30));
 }
