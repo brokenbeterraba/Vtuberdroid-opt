@@ -1703,18 +1703,22 @@ public final class OverlayService extends Service {
         Range<Integer> best = ranges[0];
         int bestScore = Integer.MAX_VALUE;
         for (Range<Integer> range : ranges) {
+            int lower = range.getLower();
+            int upper = range.getUpper();
             int score;
-            if (range.getUpper() == effectiveTarget && range.getLower() <= effectiveTarget) {
-                // Prefer a variable AE range (for example 15-30) over fixed 30 FPS.
-                // It lets the camera lengthen exposure and slow down in dim rooms.
-                score = Math.abs(range.getLower() - Math.min(15, effectiveTarget)) * 2;
-            } else if (range.getLower() <= effectiveTarget && range.getUpper() >= effectiveTarget) {
-                score = 100 + (range.getUpper() - effectiveTarget)
-                        + (effectiveTarget - range.getLower()) / 4;
-            } else if (range.getUpper() <= effectiveTarget) {
-                score = 100 + effectiveTarget - range.getUpper();
+            if (lower == effectiveTarget && upper == effectiveTarget) {
+                // Prefer a fixed AE target when the camera exposes one. This
+                // honors the FPS chosen in settings instead of silently allowing
+                // the camera to fall to a much lower minimum under auto exposure.
+                score = 0;
+            } else if (lower <= effectiveTarget && upper >= effectiveTarget) {
+                // If the device cannot provide a fixed range, choose the narrowest
+                // range containing the target and penalize a low minimum strongly.
+                score = 20 + (effectiveTarget - lower) * 4 + (upper - effectiveTarget);
+            } else if (upper <= effectiveTarget) {
+                score = 100 + effectiveTarget - upper;
             } else {
-                score = 200 + range.getLower() - effectiveTarget;
+                score = 200 + lower - effectiveTarget;
             }
             if (score < bestScore) { bestScore = score; best = range; }
         }
@@ -1860,7 +1864,7 @@ public final class OverlayService extends Service {
                     + " sensor=" + cameraSensorOrientation
                     + " displayRotationCCW=" + displayRotation
                     + " physicalDiagnosticCW=" + deviceOrientationDegrees
-                    + " displayNaturalOrientation=" + getResources().getConfiguration().orientation
+                    + " displayConfigOrientation=" + getResources().getConfiguration().orientation
                     + " facing=" + (front ? "front" : "back")
                     + " source=display-rotation");
             lastCameraRotation = result;
@@ -2254,7 +2258,7 @@ public final class OverlayService extends Service {
             int sourceY = cropTop + Math.min(sourceHeight - 1, row * sourceHeight / height);
             int yRow = yBase + sourceY * yStride;
             int uvRow = uBase + (sourceY >> 1) * uvStride;
-            int vvRow = uBase + (sourceY >> 1) * uvStride;
+            int vvRow = vBase + (sourceY >> 1) * vStride;
             for (int col = 0; col < width; col++) {
                 int sourceX = cropLeft + Math.min(sourceWidth - 1, col * sourceWidth / width);
                 int yi = yRow + sourceX;
