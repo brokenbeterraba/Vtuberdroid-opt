@@ -99,6 +99,7 @@ public final class OverlayService extends Service {
     private volatile long cameraGeneration;
     private volatile int appliedTextureSide = -1;
     private volatile int appliedTextureBudgetMb = -1;
+    private volatile String appliedCameraConfig = null;
 
     // Face tracking and touch-gaze updates can arrive on different threads.
     // Keep a coherent snapshot and serialize all JNI updates through one lock.
@@ -643,8 +644,9 @@ public final class OverlayService extends Service {
         } else if (ACTION_CONFIG.equals(action)) {
             boolean wasCameraRunning = cameraThread != null || faceThread != null
                     || cameraDevice != null || cameraSession != null;
-            if (wasCameraRunning && cameraDesiredEnabled) {
-                requestCameraRestart("Configuração de câmera alterada", true);
+            boolean cameraConfigChanged = !currentCameraConfigKey().equals(appliedCameraConfig);
+            if (wasCameraRunning && cameraDesiredEnabled && cameraConfigChanged) {
+                requestCameraRestart("Resolução, FPS ou câmera alterados", true);
             }
             if (nativeLoaded) {
                 int newTextureSide = AppSettings.textureSide(this);
@@ -734,6 +736,7 @@ public final class OverlayService extends Service {
         scale = placement.getFloat("scale", scale);
         windowParams.x = placement.getInt("x", dp(24));
         windowParams.y = placement.getInt("y", dp(120));
+        updateOverlaySize();
 
         try {
             windowManager.addView(surfaceView, windowParams);
@@ -906,7 +909,7 @@ public final class OverlayService extends Service {
             windowParams.y = dp(landscape ? 24 : 120);
             VtuberLog.i("Overlay", "Overlay was fully outside after rotation; restored to visible position");
         }
-        try { windowManager.updateViewLayout(surfaceView, windowParams); }
+        try { windowManager.updateViewLayout(surfaceView, windowParams); saveOverlayPlacement(); }
         catch (RuntimeException error) { VtuberLog.w("Overlay", "Orientation layout update failed: " + error); }
     }
 
@@ -974,6 +977,15 @@ public final class OverlayService extends Service {
         }
         if (recorder != null) recorder.release();
         if (nativeLoaded) nativeSetLipSync(0.0f);
+    }
+
+    private String currentCameraConfigKey() {
+        return AppSettings.string(this, AppSettings.CAMERA_FACING, "front") + "|"
+                + AppSettings.string(this, AppSettings.CAMERA_SIZE, "640x480") + "|"
+                + AppSettings.cameraFps(this) + "|"
+                + AppSettings.integer(this, AppSettings.FACE_DETECTION_CONFIDENCE, 50) + "|"
+                + AppSettings.integer(this, AppSettings.FACE_PRESENCE_CONFIDENCE, 50) + "|"
+                + AppSettings.integer(this, AppSettings.FACE_TRACKING_CONFIDENCE, 50);
     }
 
     private synchronized void startCameraCapture() {
@@ -1071,6 +1083,7 @@ public final class OverlayService extends Service {
             Integer sensor = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
             cameraSensorOrientation = sensor == null ? 0 : sensor;
             final Range<Integer> selectedFpsRange = chooseFps(characteristics, map, chosen);
+            appliedCameraConfig = currentCameraConfigKey();
             VtuberLog.i("Camera", "Selected " + wantedFacing + " camera " + cameraId + " stream "
                     + chosen.getWidth() + "x" + chosen.getHeight()
                     + ", requested FPS=" + AppSettings.cameraFps(this)
