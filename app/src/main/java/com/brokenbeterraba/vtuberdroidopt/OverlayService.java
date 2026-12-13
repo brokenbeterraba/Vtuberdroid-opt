@@ -157,6 +157,7 @@ public final class OverlayService extends Service {
     private native void nativeStop();
     private native void nativeResize(int width, int height);
     private native void nativeSetLipSync(float level);
+    private native void nativeSetLipSyncActive(boolean active);
     private native void nativePlayExpression(String path);
     private native void nativePlayMotion(String path);
     private native void nativeStopExpressions();
@@ -988,15 +989,22 @@ public final class OverlayService extends Service {
             audioRecord = null;
             return;
         }
+        if (nativeLoaded) nativeSetLipSyncActive(true);
+        synchronized (faceTrackingLock) { publishFaceTrackingLocked(); }
 
         audioThread = new Thread(() -> {
             short[] samples = new short[1024];
             float smoothed = 0.0f;
-            while (micRunning && !Thread.currentThread().isInterrupted()) {
-                int count;
-                try { count = recorder.read(samples, 0, samples.length); }
-                catch (IllegalStateException error) { break; }
-                if (count <= 0) continue;
+            try {
+                while (micRunning && !Thread.currentThread().isInterrupted()) {
+                    int count;
+                    try { count = recorder.read(samples, 0, samples.length); }
+                    catch (IllegalStateException error) { break; }
+                    if (count < 0) {
+                        VtuberLog.w("Microphone", "AudioRecord read failed with code=" + count);
+                        break;
+                    }
+                    if (count == 0) continue;
                 double sum = 0.0;
                 for (int i = 0; i < count; i++) {
                     double value = samples[i] / 32768.0;
@@ -1007,9 +1015,16 @@ public final class OverlayService extends Service {
                 float micGain = 16.0f * AppSettings.integer(this, AppSettings.MIC_LIPSYNC_SENSITIVITY, 100) / 100.0f;
                 float target = Math.max(0.0f, Math.min(1.0f, (rms - noiseGate) * micGain));
                 smoothed += (target - smoothed) * 0.35f;
-                if (nativeLoaded) nativeSetLipSync(smoothed);
+                    if (nativeLoaded) nativeSetLipSync(smoothed);
+                }
+            } finally {
+                micRunning = false;
+                if (nativeLoaded) {
+                    nativeSetLipSync(0.0f);
+                    nativeSetLipSyncActive(false);
+                }
+                synchronized (faceTrackingLock) { publishFaceTrackingLocked(); }
             }
-            if (nativeLoaded) nativeSetLipSync(0.0f);
         }, "vt-mic");
         audioThread.setPriority(Thread.NORM_PRIORITY - 1);
         audioThread.start();
@@ -1029,7 +1044,11 @@ public final class OverlayService extends Service {
             catch (InterruptedException error) { Thread.currentThread().interrupt(); }
         }
         if (recorder != null) recorder.release();
-        if (nativeLoaded) nativeSetLipSync(0.0f);
+        if (nativeLoaded) {
+            nativeSetLipSync(0.0f);
+            nativeSetLipSyncActive(false);
+        }
+        synchronized (faceTrackingLock) { publishFaceTrackingLocked(); }
     }
 
     private String currentCameraConfigKey() {
