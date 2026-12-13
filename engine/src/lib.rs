@@ -656,11 +656,8 @@ impl Engine {
             .clamp(0.0, 1.0);
         // The microphone owns mouth opening exclusively while active, including
         // silence. Otherwise the calibrated face-jaw channel is authoritative.
-        let mouth_open = if LIP_SYNC_ACTIVE.load(Ordering::Relaxed) {
-            lip_level
-        } else {
-            self.smoothed_face[7].clamp(0.0, 1.0)
-        };
+        let mouth_open = resolve_mouth_open(
+            self.smoothed_face[7], lip_level, LIP_SYNC_ACTIVE.load(Ordering::Relaxed));
         let values = [
             yaw, pitch, roll,
             self.smoothed_face[3].clamp(-1.0, 1.0),
@@ -842,9 +839,21 @@ mod parameter_mapping_tests {
         MAX_PHYSICS_STEPS_PER_RENDER_FRAME,
         model_fit_scale,
         one_euro_alpha,
+        resolve_mouth_open,
         resolve_parameter_index,
         take_physics_steps,
     };
+
+    #[test]
+    fn active_microphone_exclusively_owns_mouth_even_during_silence() {
+        assert_eq!(resolve_mouth_open(0.9, 0.0, true), 0.0);
+        assert_eq!(resolve_mouth_open(0.2, 0.7, true), 0.7);
+    }
+
+    #[test]
+    fn disabling_microphone_restores_face_mouth_control() {
+        assert_eq!(resolve_mouth_open(0.65, 0.9, false), 0.65);
+    }
 
     #[test]
     fn one_euro_alpha_increases_with_motion_cutoff() {
@@ -921,6 +930,14 @@ mod parameter_mapping_tests {
         accumulator += 1.0 / 60.0;
         assert_eq!(take_physics_steps(&mut accumulator, step), 1);
         assert!(accumulator < 0.0001);
+    }
+}
+
+fn resolve_mouth_open(face_level: f32, microphone_level: f32, microphone_active: bool) -> f32 {
+    if microphone_active {
+        microphone_level.clamp(0.0, 1.0)
+    } else {
+        face_level.clamp(0.0, 1.0)
     }
 }
 
