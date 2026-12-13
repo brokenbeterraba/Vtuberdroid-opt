@@ -22,6 +22,13 @@ public final class CameraFrameGeometryTest {
                 CameraFrameGeometry.chooseStreamSize(outputs, 4000, 3000, 640, 480));
     }
 
+    @Test public void streamMustMeetRequestedFrameDurationWhenMetadataExists() {
+        assertEquals(true, CameraFrameGeometry.supportsFrameRate(33_333_333L, 30));
+        assertEquals(false, CameraFrameGeometry.supportsFrameRate(33_333_333L, 60));
+        assertEquals(true, CameraFrameGeometry.supportsFrameRate(0L, 60));
+        assertEquals(true, CameraFrameGeometry.supportsFrameRate(33_333_333L, 0));
+    }
+
     @Test public void downscalePreservesFullFrameForSixteenByNine() {
         assertArrayEquals(new int[] {480, 270},
                 CameraFrameGeometry.fitWithin(1280, 720, 480, 360));
