@@ -1632,8 +1632,9 @@ public final class OverlayService extends Service {
     }
 
     private void updateStablePhysicalOrientation(int rawDegrees) {
-        int normalized = ((rawDegrees % 360) + 360) % 360;
-        int candidate = (((normalized + 45) / 90) * 90) % 360;
+        int normalized = CameraOrientationMath.normalizeDegrees(rawDegrees);
+        int candidate = CameraOrientationMath.quantizePhysicalOrientation(normalized);
+        if (candidate < 0) return;
         long now = SystemClock.elapsedRealtime();
 
         if (candidate == deviceOrientationDegrees) {
@@ -1644,8 +1645,7 @@ public final class OverlayService extends Service {
 
         // Hysteresis: do not switch at the 45-degree boundary. Require the
         // sensor to be within 30 degrees of the new cardinal orientation.
-        int distance = Math.abs(normalized - candidate);
-        distance = Math.min(distance, 360 - distance);
+        int distance = CameraOrientationMath.circularDistance(normalized, candidate);
         if (distance > 30) {
             if (pendingDeviceOrientationDegrees == candidate) {
                 pendingDeviceOrientationDegrees = -1;
@@ -1733,29 +1733,19 @@ public final class OverlayService extends Service {
         Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
         boolean front = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
 
-        // OrientationEventListener reports clockwise angles. The Camera2 sensor
-        // formula takes this direction into account: front = sensor + device,
-        // rear = sensor - device. This also works while auto-rotate is locked.
+        // Android reports physical OrientationEventListener angles clockwise,
+        // but Display#getRotation is counter-clockwise. Keep the two formulas
+        // explicit so fallback mode cannot silently invert the front/back sign.
         int physicalRotation = deviceOrientationDegrees;
         int result;
         if (physicalRotation >= 0) {
-            result = front
-                    ? (cameraSensorOrientation + physicalRotation) % 360
-                    : (cameraSensorOrientation - physicalRotation + 360) % 360;
+            result = CameraOrientationMath.inputRotationFromPhysicalSensor(
+                    cameraSensorOrientation, physicalRotation, front);
         } else {
-            // Fallback only when the physical orientation sensor is unavailable.
-            int displayRotation = 0;
-            try {
-                switch (windowManager.getDefaultDisplay().getRotation()) {
-                    case Surface.ROTATION_90: displayRotation = 90; break;
-                    case Surface.ROTATION_180: displayRotation = 180; break;
-                    case Surface.ROTATION_270: displayRotation = 270; break;
-                    default: displayRotation = 0;
-                }
-            } catch (Throwable ignored) { }
-            result = front
-                    ? (cameraSensorOrientation - displayRotation + 360) % 360
-                    : (cameraSensorOrientation + displayRotation) % 360;
+            int displayRotation = getDisplayRotationDegrees();
+            if (displayRotation < 0) displayRotation = 0;
+            result = CameraOrientationMath.inputRotationFromDisplay(
+                    cameraSensorOrientation, displayRotation, front);
         }
         if (result != lastCameraRotation) {
             VtuberLog.i("CameraOrientation", "Input rotation=" + result
@@ -1804,21 +1794,13 @@ public final class OverlayService extends Service {
                 && !result.facialTransformationMatrixes().get().isEmpty()
                 ? result.facialTransformationMatrixes().get().get(0) : null;
         float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
-        if (matrix != null && matrix.length >= 16) {
-            // MediaPipe returns a column-major 4x4 matrix.
-            float r10 = matrix[1], r11 = matrix[5];
-            float r12 = matrix[9], r02 = matrix[8], r22 = matrix[10];
-            // MediaPipe's 4x4 pose is column-major. For the Y-X-Z Euler
-            // decomposition used here, yaw is around Y, pitch around X and
-            // roll around Z. r10/r11 removes the shared cos(pitch) factor;
-            // r10/r00 incorrectly couples roll to yaw when the head turns.
-            yaw = (float) Math.toDegrees(Math.atan2(r02, r22));
-            pitch = (float) Math.toDegrees(Math.atan2(-r12,
-                    Math.sqrt(r02 * r02 + r22 * r22)));
-            roll = (float) Math.toDegrees(Math.atan2(r10, r11));
-            if (!Float.isFinite(yaw) || !Float.isFinite(pitch) || !Float.isFinite(roll)) {
-                yaw = pitch = roll = 0.0f;
-            }
+        FacePoseMath.Angles pose = FacePoseMath.fromColumnMajor(matrix);
+        if (pose != null) {
+            yaw = pose.yawDegrees;
+            pitch = pose.pitchDegrees;
+            roll = pose.rollDegrees;
+        } else if (matrix != null) {
+            VtuberLog.w("FaceTrack", "Rejected invalid facial transformation matrix; keeping neutral pose");
         }
 
         String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
