@@ -16,7 +16,7 @@ use std::{
 use image::{ImageFormat, imageops::FilterType};
 use log::{error, info, warn};
 use mocari::{
-    Breath, EyeBlink, LipSync, ModelAnimator, MotionManager, MotionPlayer, MotionPriority,
+    Breath, EyeBlink, ExpressionPlayer, LipSync, ModelAnimator, MotionManager, MotionPlayer, MotionPriority,
     assets::{AssetSource, load_model_runtime_from_source},
     core::Matrix44,
     json::Physics3,
@@ -47,8 +47,8 @@ static FACE_EYE_SQUINT_LEFT_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_EYE_SQUINT_RIGHT_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_CHEEK_PUFF_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_SMOOTHING_BITS: AtomicU32 = AtomicU32::new(0.65f32.to_bits());
-static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(4096);
-static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(256);
+static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(2048);
+static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(128);
 static RENDER_FPS: AtomicU32 = AtomicU32::new(30);
 static PHYSICS_FPS: AtomicU32 = AtomicU32::new(30);
 
@@ -57,7 +57,7 @@ enum EngineCommand {
     PlayMotion(PathBuf),
     StopExpressions,
     StopMotions,
-}
+    SetVariant { path: PathBuf, enabled: bool },
 static ENGINE_COMMANDS: Mutex<Vec<EngineCommand>> = Mutex::new(Vec::new());
 
 const MAX_SOURCE_TEXTURE_SIDE: u32 = 4096;
@@ -150,6 +150,7 @@ struct LoadedAvatar {
     model_dir: PathBuf,
     runtime: mocari::ModelRuntime,
     animator: ModelAnimator,
+    variants: Vec<(PathBuf, ExpressionPlayer)>,
     textures: Vec<WgpuTexture>,
     renderer: WgpuModelRenderer,
     transform: Matrix44,
@@ -444,6 +445,7 @@ impl Engine {
             model_dir,
             runtime,
             animator,
+            variants: Vec::new(),
             textures,
             renderer,
             transform,
@@ -497,6 +499,47 @@ impl Engine {
             match command {
                 EngineCommand::StopExpressions => self.avatar.animator.expressions.stop_all(),
                 EngineCommand::StopMotions => self.avatar.animator.motions.stop_all(),
+                EngineCommand::SetVariant { path: requested, enabled } => {
+                    let path = match requested.canonicalize() {
+                        Ok(path) if path.starts_with(&model_root) => path,
+                        Ok(_) => {
+                            warn!("[engine] rejected variant path outside the active model folder");
+                            continue;
+                        }
+                        Err(error) => {
+                            warn!("[engine] variant file cannot be opened: {error}");
+                            continue;
+                        }
+                    };
+                    let is_expression_asset = path.file_name()
+                        .and_then(|name| name.to_str())
+                        .map(|name| name.to_ascii_lowercase().ends_with(".exp3.json"))
+                        .unwrap_or(false);
+                    if !is_expression_asset {
+                        warn!("[engine] rejected variant: expected .exp3.json: {}", path.display());
+                        continue;
+                    }
+                    if !enabled {
+                        self.avatar.variants.retain(|(active_path, _)| active_path != &path);
+                        info!("[engine] disabled model variant: {}", path.display());
+                        continue;
+                    }
+                    if self.avatar.variants.iter().any(|(active_path, _)| active_path == &path) {
+                        continue;
+                    }
+                    match load_expression(&path) {
+                        Ok(expression) => {
+                            // Wardrobe/accessory layers must remain fully applied while
+                            // facial expressions continue to use their exclusive manager.
+                            let mut player = ExpressionPlayer::new(expression);
+                            let fade_in = player.expression().resolved_fade_in_time();
+                            player.tick(fade_in);
+                            self.avatar.variants.push((path.clone(), player));
+                            info!("[engine] enabled persistent model variant: {}", path.display());
+                        }
+                        Err(error) => warn!("[engine] variant load failed {}: {error}", path.display()),
+                    }
+                }
                 EngineCommand::PlayExpression(requested) => {
                     let path = match requested.canonicalize() {
                         Ok(path) if path.starts_with(&model_root) => path,
@@ -723,6 +766,12 @@ impl Engine {
             if let Some(parameter_index) = index {
                 runtime.set_parameter_by_index(*parameter_index, value);
             }
+        }
+        // Independent wardrobe/accessory layers are applied after face tracking and
+        // facial expressions. runtime.reset_parameters() at frame start prevents
+        // additive exp3 values from accumulating between frames.
+        for (_, variant) in &self.avatar.variants {
+            variant.apply(runtime);
         }
         // Apply model-authored Cubism physics when the model includes physics3.json.
         let physics_step = 1.0 / PHYSICS_FPS.load(Ordering::Relaxed).clamp(10, 60) as f32;
@@ -1175,6 +1224,19 @@ pub extern "C" fn vtuber_engine_stop_expressions() {
 pub extern "C" fn vtuber_engine_stop_motions() {
     if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
         pending.push(EngineCommand::StopMotions);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_variant(path: *const c_char, enabled: bool) {
+    if path.is_null() { return; }
+    let value = unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned();
+    if value.trim().is_empty() { return; }
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::SetVariant {
+            path: PathBuf::from(value),
+            enabled,
+        });
     }
 }
 
