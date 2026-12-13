@@ -646,6 +646,12 @@ impl Engine {
         ];
         for (position, (index, value)) in self.avatar.face_parameter_indices.iter()
                 .zip(values).enumerate() {
+            // With no camera session, let the model's procedural blink run until
+            // the smoothed eyelid target has actually transitioned toward closed.
+            if !face_active && (position == 5 || position == 6)
+                    && self.smoothed_face[position] > 0.5 {
+                continue;
+            }
             if let Some(parameter_index) = index {
                 runtime.set_parameter_by_index(*parameter_index, value);
             }
@@ -662,6 +668,10 @@ impl Engine {
         for (position, (index, value)) in self.avatar.face_parameter_indices.iter()
                 .zip(values).enumerate() {
             if position > 7 { break; }
+            if !face_active && (position == 5 || position == 6)
+                    && self.smoothed_face[position] > 0.5 {
+                continue;
+            }
             if let Some(parameter_index) = index {
                 runtime.set_parameter_by_index(*parameter_index, value);
             }
