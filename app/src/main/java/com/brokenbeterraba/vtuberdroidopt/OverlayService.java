@@ -166,6 +166,7 @@ public final class OverlayService extends Service {
     private native void nativeStopExpressions();
     private native void nativeStopMotions();
     private native void nativeSetVariant(String path, boolean enabled);
+    private native void nativeSetCacheDirectory(String path);
     private native void nativeSetFaceTracking(boolean enabled, float yaw, float pitch, float roll,
                                               float leftEyeOpen, float rightEyeOpen,
                                               float gazeX, float gazeY, float mouthOpen,
@@ -895,6 +896,7 @@ public final class OverlayService extends Service {
             appliedTextureSide = AppSettings.textureSide(this);
             appliedTextureBudgetMb = AppSettings.textureBudget(this);
             nativeSetTextureConfig(appliedTextureSide, appliedTextureBudgetMb, AppSettings.renderFps(this), AppSettings.physicsFps(this));
+            nativeSetCacheDirectory(getCacheDir().getAbsolutePath());
             restoreSavedModelVariants();
         }
         renderThread = new Thread(() -> {
