@@ -736,8 +736,8 @@ public final class OverlayService extends Service {
         }
 
         final String modelPath = selectedModelPath;
-        final int width = Math.max(1, surfaceView.getWidth());
-        final int height = Math.max(1, surfaceView.getHeight());
+        final int width = Math.max(1, surfaceView.getWidth() * AppSettings.renderScale(this) / 100);
+        final int height = Math.max(1, surfaceView.getHeight() * AppSettings.renderScale(this) / 100);
         final Surface nativeSurface = surface;
         if (nativeLoaded) {
             appliedTextureSide = AppSettings.textureSide(this);
