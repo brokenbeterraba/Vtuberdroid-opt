@@ -2066,6 +2066,13 @@ public final class OverlayService extends Service {
             leftEyeOpen += (visibleEyeOpen - leftEyeOpen) * linkAmount;
             rightEyeOpen += (visibleEyeOpen - rightEyeOpen) * linkAmount;
         }
+        // A zero value leaves the model's natural eye openness untouched.
+        int maxEyeOpenPercent = AppSettings.maxEyeOpen(this);
+        if (maxEyeOpenPercent > 0) {
+            float maxEyeOpen = maxEyeOpenPercent / 100.0f;
+            leftEyeOpen = Math.min(leftEyeOpen, maxEyeOpen);
+            rightEyeOpen = Math.min(rightEyeOpen, maxEyeOpen);
+        }
 
         float lookLeft = score(blend, "eyeLookOutLeft") - score(blend, "eyeLookInLeft");
         float lookRight = score(blend, "eyeLookInRight") - score(blend, "eyeLookOutRight");
