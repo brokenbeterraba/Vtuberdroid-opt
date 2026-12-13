@@ -10,7 +10,7 @@ A stable physical-orientation change requests an orderly Camera2 + FaceLandmarke
 
 The last stable physical orientation is retained during teardown. This avoids falling back to a different rotation source between stopping and reopening the camera.
 
-Logs under the CameraOrientation tag include physical orientation, display rotation, Camera2 sensor orientation, input rotation passed to MediaPipe, and selected facial transformation matrix elements. FaceTrack logs retain the resulting yaw/pitch/roll values so device testing can distinguish image rotation errors from head-pose axis/sign errors.
+Logs under the CameraOrientation tag include physical orientation, display rotation, Camera2 sensor orientation, and input rotation passed to MediaPipe. FaceTrack logs include selected matrix elements and the resulting yaw/pitch/roll values. Euler extraction uses the column-major matrix as yaw around Y, pitch around X, and roll around Z; roll is derived from r10/r11 so the shared cos(pitch) factor cancels instead of coupling roll to yaw.
 
 ## Required device validation
 
