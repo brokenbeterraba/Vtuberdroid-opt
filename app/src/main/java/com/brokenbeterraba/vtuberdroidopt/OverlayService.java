@@ -609,7 +609,9 @@ public final class OverlayService extends Service {
             restartRenderEngine();
         } else if (ACTION_EXPRESSION.equals(action)) {
             String path = intent.getStringExtra(EXTRA_ASSET_PATH);
-            if (nativeLoaded && renderThread != null && renderThread.isAlive() && path != null && isAssetInsideActiveModel(path)) {
+            if (nativeLoaded && path != null && isAssetInsideActiveModel(path)) {
+                // Rust keeps this command queued until the render loop consumes it,
+                // including when the user selects an expression just before startup.
                 nativePlayExpression(path);
                 VtuberLog.i("ModelAnimation", "Expression queued: " + path);
             } else {
@@ -617,7 +619,8 @@ public final class OverlayService extends Service {
             }
         } else if (ACTION_MOTION.equals(action)) {
             String path = intent.getStringExtra(EXTRA_ASSET_PATH);
-            if (nativeLoaded && renderThread != null && renderThread.isAlive() && path != null && isAssetInsideActiveModel(path)) {
+            if (nativeLoaded && path != null && isAssetInsideActiveModel(path)) {
+                // Motions use the same deferred command queue as expressions.
                 nativePlayMotion(path);
                 VtuberLog.i("ModelAnimation", "Motion queued: " + path);
             } else {
@@ -1313,7 +1316,7 @@ public final class OverlayService extends Service {
                 ? Math.max(1, (int) (1_000_000_000L / minFrameDuration)) : 60;
         int effectiveTarget = Math.min(requested, sizeLimit);
         Range<Integer>[] ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-        if (ranges == null || ranges.length == 0) return new Range<>(15, Math.min(30, effectiveTarget));
+        if (ranges == null || ranges.length == 0) return new Range<>(Math.min(15, effectiveTarget), effectiveTarget);
         Range<Integer> best = ranges[0];
         int bestScore = Integer.MAX_VALUE;
         for (Range<Integer> range : ranges) {
