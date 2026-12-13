@@ -92,8 +92,18 @@ public final class MainActivity extends Activity {
                 if (status == null) return;
                 String state = intent.getStringExtra("state");
                 String detail = intent.getStringExtra("detail");
-                status.setText("Câmera: " + (state == null ? "—" : state) + "\n"
-                        + (detail == null ? "Sem detalhes" : detail));
+                if ("STARTING".equals(state) || "WAITING_FRAMES".equals(state)) {
+                    if (!loadingCamera) {
+                        loadingCamera = true;
+                        loadingFrame = 0;
+                        loadingHandler.post(loadingAnimation);
+                    }
+                } else {
+                    loadingCamera = false;
+                    loadingHandler.removeCallbacks(loadingAnimation);
+                    status.setText("Câmera: " + (state == null ? "—" : state) + "\\n"
+                            + (detail == null ? "Sem detalhes" : detail));
+                }
             }
         };
         registerReceiver(cameraStatusReceiver,
