@@ -17,7 +17,8 @@ void vtuber_engine_set_face_tracking(bool enabled, float yaw, float pitch, float
                                      float cheek_puff, float smoothing);
 void vtuber_engine_set_texture_config(std::uint32_t max_texture_side,
                                        std::uint32_t memory_budget_mb,
-                                       std::uint32_t render_fps);
+                                       std::uint32_t render_fps,
+                                       std::uint32_t physics_fps);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -94,9 +95,10 @@ Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetFaceTracking(
 extern "C" JNIEXPORT void JNICALL
 Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetTextureConfig(
     JNIEnv* /* env */, jobject /* thiz */, jint max_texture_side, jint memory_budget_mb,
-    jint render_fps) {
+    jint render_fps, jint physics_fps) {
     vtuber_engine_set_texture_config(
         static_cast<std::uint32_t>(max_texture_side > 0 ? max_texture_side : 512),
         static_cast<std::uint32_t>(memory_budget_mb > 0 ? memory_budget_mb : 24),
-        static_cast<std::uint32_t>(render_fps > 0 ? render_fps : 24));
+        static_cast<std::uint32_t>(render_fps > 0 ? render_fps : 30),
+        static_cast<std::uint32_t>(physics_fps > 0 ? physics_fps : 60));
 }
