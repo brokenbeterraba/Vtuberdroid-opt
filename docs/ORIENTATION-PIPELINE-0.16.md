@@ -53,3 +53,21 @@ The 0.16 expression safeguards:
 - Left/right brow values borrow a small amount from the opposite side to damp isolated one-sided inference spikes while retaining asymmetric expression.
 
 These safeguards reduce instability; they do not make an occluded iris or eyebrow observable. The required real-device test set should include straight bangs, side-swept bangs, one eye covered, glasses, low light, face turning, and brief face loss/reacquisition. Validate both front and rear camera orientation separately.
+
+
+## FaceTrack 0.17 rewrite notes
+
+The 0.16 device logs showed that the camera was delivering frames but the full pipeline was not keeping up: the Moto E7 session reported approximately 10 camera FPS, 5 inference FPS, roughly 180–218% process CPU, and 100–137 ms for the most recent inference. More than half of incoming camera frames were dropped by the intentional single-frame-in-flight gate. The previous health status could still say OK while the effective tracker rate was low.
+
+The 0.17 branch addresses the most visible causes and adds better observability:
+
+- Face pose extraction now removes the camera/image-frame Z rotation from the MediaPipe canonical-to-observed matrix before Y-X-Z decomposition. The compensation is a matrix operation, not per-axis sign swapping. Unit tests cover 90°, 180° and 270° sensor rotations and verify that pure pitch remains pitch.
+- The diagnostic log now prints the full 3x3 rotation block in row-readable order, the applied input rotation, physical/display orientation and active inference delegate. This lets device logs distinguish a camera-frame rotation from actual head roll.
+- MediaPipe GPU delegate is attempted on the dedicated inference thread. If task creation or a real inference fails, the app disables GPU for the session and falls back to CPU on that same worker thread. This is a performance opportunity, not a promise that every GPU driver will accelerate the model.
+- Pose calibration was shortened from 18 to 8 successful frames to reduce the period where the avatar appears unresponsive on slower phones.
+- A brief face-detection dropout no longer destroys the calibrated head reference by default. The tracker holds its previous reference and resumes it immediately on reacquisition. Optional auto-recenter after face loss remains available, but now waits at least three seconds and defaults to off.
+- Missing blendshape output no longer causes a valid landmark/pose result to be treated as a total face-detection failure. Head pose can continue while expression channels are temporarily unavailable.
+
+The official VTube Studio mobile tracker is not an open-source component that can be copied or linked into this app. Its internal model and implementation are proprietary. This branch uses the same user-facing tracking principles—stable head axes, calibrated parameters, blink linking, loss recovery and sensitivity controls—on the open MediaPipe Face Landmarker pipeline.
+
+Device validation remains required. In particular, verify the matrix correction on the Moto E7 and Moto g(60) with front and rear cameras, portrait, both landscape directions, and 180° rotation. Compare the new matrix3x3 diagnostic values at each orientation before tuning sensitivities.
