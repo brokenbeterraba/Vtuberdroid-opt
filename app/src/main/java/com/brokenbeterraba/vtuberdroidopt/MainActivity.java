@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
     private Switch touchGazeSwitch;
     private String selectedModelPath;
     private boolean overlayStarted;
+    private boolean pendingOverlayStart;
     private android.content.BroadcastReceiver cameraStatusReceiver;
     private android.content.BroadcastReceiver shutdownReceiver;
     private int appliedThemeStyle;
@@ -899,9 +900,7 @@ public final class MainActivity extends Activity {
 
     private void requestStartupPermissions() {
         List<String> missing = new ArrayList<>();
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            missing.add(Manifest.permission.CAMERA);
-        }
+        // Ask for camera access only when the user starts the overlay.
         if (!hasStoragePermission()) {
             missing.add(Manifest.permission.READ_EXTERNAL_STORAGE);
             missing.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
@@ -929,6 +928,7 @@ public final class MainActivity extends Activity {
         }
         if (AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true)
                 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            pendingOverlayStart = true;
             requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
             return;
         }
@@ -1146,7 +1146,14 @@ public final class MainActivity extends Activity {
                         && AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true));
             }
         }
-        if (requestCode == REQ_CAMERA && granted) cameraSwitch.setChecked(true);
+        if (requestCode == REQ_CAMERA && granted) {
+            if (pendingOverlayStart) {
+                pendingOverlayStart = false;
+                startOverlay();
+            } else if (cameraSwitch != null) {
+                cameraSwitch.setChecked(true);
+            }
+        }
         if (requestCode == REQ_MIC && granted) micSwitch.setChecked(true);
     }
 
