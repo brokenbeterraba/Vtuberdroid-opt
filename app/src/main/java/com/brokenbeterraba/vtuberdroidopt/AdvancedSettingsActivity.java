@@ -34,23 +34,26 @@ public final class AdvancedSettingsActivity extends Activity {
         title.setTextSize(23);
         title.setTextColor(Color.rgb(38,31,46));
         root.addView(title);
-        addNote(root, "Captura facial a 640 × 480 e 15 FPS é o padrão equilibrado. Ao ativar a câmera, mantenha uma expressão neutra por cerca de 1 segundo para calibrar seu rosto. Depois faça as expressões normalmente. Valores menores reduzem o custo em aparelhos modestos.");
+        addNote(root, "Padrão: câmera 640 × 480 a 30 FPS, render Live2D a 30 FPS e física a 30 FPS. Resoluções e taxas maiores dependem do suporte real da câmera e do desempenho do aparelho. As texturas preservam a resolução original por padrão.");
 
         addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
-        addSpinner(root, "Resolução da captura facial", new String[]{"160 × 120 (econômico)", "320 × 240", "640 × 480 (recomendado)", "1280 × 720 (limitado a 640 × 480)"},
-                AppSettings.CAMERA_SIZE, new String[]{"160x120","320x240","640x480","1280x720"}, "640x480");
-        addSpinner(root, "FPS da câmera", new String[]{"10 FPS (econômico)", "15 FPS (recomendado)", "24 FPS", "30 FPS (pesado)"},
-                AppSettings.CAMERA_FPS, new String[]{"10","15","24","30"}, "15");
-        addSpinner(root, "FPS do renderizador Live2D", new String[]{"12 FPS (máxima economia)", "15 FPS", "20 FPS (econômico)", "24 FPS (padrão)", "30 FPS (mais fluido)"},
-                AppSettings.RENDER_FPS, new String[]{"12","15","20","24","30"}, "24");
-        addSpinner(root, "Lado máximo das texturas do modelo", new String[]{"256 px", "512 px (recomendado)", "1024 px", "2048 px (pesado)"},
-                AppSettings.TEXTURE_SIDE, new String[]{"256","512","1024","2048"}, "512");
-        addSpinner(root, "Orçamento de memória para texturas", new String[]{"24 MB", "48 MB", "64 MB (padrão)", "80 MB", "100 MB (limite)"},
-                AppSettings.TEXTURE_BUDGET, new String[]{"24","48","64","80","100"}, "64");
+        addSpinner(root, "Resolução da captura facial", new String[]{"160 × 120", "320 × 240", "640 × 480 (padrão)", "1280 × 720 (720p)", "1920 × 1080 (1080p)", "3840 × 2160 (4K)"},
+                AppSettings.CAMERA_SIZE, new String[]{"160x120","320x240","640x480","1280x720","1920x1080","3840x2160"}, "640x480");
+        addSpinner(root, "FPS da câmera", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
+                AppSettings.CAMERA_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
+        addSpinner(root, "FPS do renderizador Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
+                AppSettings.RENDER_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
+        addSpinner(root, "FPS da física Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
+                AppSettings.PHYSICS_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
+        addSpinner(root, "Resolução máxima das texturas (4096 preserva texturas Live2D originais)", new String[]{"512 px", "1024 px", "2048 px", "4096 px (original)"},
+                AppSettings.TEXTURE_SIDE, new String[]{"512","1024","2048","4096"}, "4096");
+        addSpinner(root, "Orçamento de memória de texturas", new String[]{"64 MB", "128 MB", "192 MB", "256 MB"},
+                AppSettings.TEXTURE_BUDGET, new String[]{"64","128","192","256"}, "256");
 
         addNote(root, "Sensibilidade do rastreamento facial");
-        addSeek(root, "Movimento da cabeça", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
+        addSeek(root, "Movimento da cabeça (esquerda/direita)", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
+        addSeek(root, "Inclinação da cabeça (cima/baixo)", AppSettings.SENSITIVITY_PITCH, 50, 300, 175, "%");
         addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 165, "%");
         addSeek(root, "Abertura da boca", AppSettings.SENSITIVITY_MOUTH, 50, 250, 150, "%");
         addSeek(root, "Direção do olhar", AppSettings.SENSITIVITY_GAZE, 50, 250, 135, "%");
@@ -139,7 +142,10 @@ public final class AdvancedSettingsActivity extends Activity {
         spinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             boolean first = true;
             @Override public void onItemSelected(android.widget.AdapterView<?> p, android.view.View v, int pos, long id) {
-                if (!first) prefs.edit().putString(key, values[pos]).apply();
+                if (!first) {
+                    prefs.edit().putString(key, values[pos]).apply();
+                    notifyConfigChanged();
+                }
                 first = false;
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> p) { }
@@ -162,9 +168,15 @@ public final class AdvancedSettingsActivity extends Activity {
                 prefs.edit().putInt(key,n).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar b) { }
-            @Override public void onStopTrackingTouch(SeekBar b) { }
+            @Override public void onStopTrackingTouch(SeekBar b) { notifyConfigChanged(); }
         });
         root.addView(bar);
+    }
+
+    private void notifyConfigChanged() {
+        Intent update = new Intent(this, OverlayService.class);
+        update.setAction(OverlayService.ACTION_CONFIG);
+        startServiceCompat(update);
     }
 
     private void startServiceCompat(Intent i) {
