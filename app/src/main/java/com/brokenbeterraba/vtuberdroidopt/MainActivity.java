@@ -49,7 +49,6 @@ public final class MainActivity extends Activity {
     private Switch cameraSwitch;
     private Switch micSwitch;
     private Switch touchSwitch;
-    private Switch touchGazeSwitch;
     private String selectedModelPath;
     private boolean overlayStarted;
     private boolean pendingOverlayStart;
@@ -227,30 +226,6 @@ public final class MainActivity extends Activity {
         touchSwitch.setOnCheckedChangeListener((b, checked) ->
                 sendBoolean(OverlayService.ACTION_TOUCH, checked));
         root.addView(touchSwitch);
-
-        android.content.SharedPreferences touchPreferences =
-                getSharedPreferences("vtuberdroid_touch", MODE_PRIVATE);
-        touchGazeSwitch = new Switch(this);
-        touchGazeSwitch.setText(AppSettings.text(this, "Olhar acompanha onde toco na tela (opcional / ADB)"));
-        touchGazeSwitch.setTextColor(ThemeHelper.primaryText(this));
-        touchGazeSwitch.setChecked(touchPreferences.getBoolean("gaze_enabled", false));
-        touchGazeSwitch.setOnCheckedChangeListener((b, checked) -> {
-            touchPreferences.edit().putBoolean("gaze_enabled", checked).apply();
-            Intent gazeIntent = new Intent(OverlayService.ACTION_TOUCH_GAZE_ENABLED);
-            gazeIntent.setPackage(getPackageName());
-            gazeIntent.putExtra(OverlayService.EXTRA_ENABLED, checked);
-            sendBroadcast(gazeIntent);
-            Toast.makeText(this, checked
-                    ? "Olhar por toque ativado. Configure a Depuração ADB opcional."
-                    : "Olhar por toque desativado.", Toast.LENGTH_SHORT).show();
-        });
-        root.addView(touchGazeSwitch);
-
-        TextView touchNote = new TextView(this);
-        touchNote.setText("A captura é opcional. Depois de iniciada, continua mesmo se você sair da tela de depuração; para encerrar, use Parar captura ADB.");
-        touchNote.setTextSize(12);
-        touchNote.setTextColor(ThemeHelper.secondaryText(this));
-        root.addView(touchNote);
 
         TextView scaleLabel = new TextView(this);
         android.content.SharedPreferences overlayPrefs =
