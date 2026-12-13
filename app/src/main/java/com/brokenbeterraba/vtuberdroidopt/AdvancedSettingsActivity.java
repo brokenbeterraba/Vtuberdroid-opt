@@ -34,7 +34,7 @@ public final class AdvancedSettingsActivity extends Activity {
         title.setTextSize(23);
         title.setTextColor(Color.rgb(38,31,46));
         root.addView(title);
-        addNote(root, "Padrão: câmera 640 × 480 a 30 FPS, render Live2D a 30 FPS e física a 30 FPS. Resoluções e taxas maiores dependem do suporte real da câmera e do desempenho do aparelho. As texturas preservam a resolução original por padrão.");
+        addNote(root, "Configuração móvel recomendada: câmera 640 × 480 a 30 FPS, render e física a 30 FPS, texturas limitadas a 2048 px e orçamento de 128 MB. A textura original do modelo não é modificada; a redução ocorre apenas na cópia carregada na memória. Aparelhos mais potentes podem escolher 4096 px e mais memória.");
 
         addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
@@ -47,9 +47,9 @@ public final class AdvancedSettingsActivity extends Activity {
         addSpinner(root, "FPS da física Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
                 AppSettings.PHYSICS_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
         addSpinner(root, "Resolução máxima das texturas (4096 preserva texturas Live2D originais)", new String[]{"512 px", "1024 px", "2048 px", "4096 px (original)"},
-                AppSettings.TEXTURE_SIDE, new String[]{"512","1024","2048","4096"}, "4096");
+                AppSettings.TEXTURE_SIDE, new String[]{"512","1024","2048","4096"}, "2048");
         addSpinner(root, "Orçamento de memória de texturas", new String[]{"64 MB", "128 MB", "192 MB", "256 MB"},
-                AppSettings.TEXTURE_BUDGET, new String[]{"64","128","192","256"}, "256");
+                AppSettings.TEXTURE_BUDGET, new String[]{"64","128","192","256"}, "128");
 
         addNote(root, "Sensibilidade do rastreamento facial");
         addSeek(root, "Movimento da cabeça (esquerda/direita)", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
