@@ -193,6 +193,8 @@ public final class OverlayService extends Service {
     private boolean portraitPositionSaved, landscapePositionSaved;
     private boolean lastLandscape;
     private ComponentCallbacks orientationCallbacks;
+    private DisplayManager displayManager;
+    private DisplayManager.DisplayListener displayRotationListener;
     private OrientationEventListener faceOrientationListener;
     private volatile int deviceOrientationDegrees = -1;
     private volatile int pendingDeviceOrientationDegrees = -1;
@@ -317,10 +319,13 @@ public final class OverlayService extends Service {
         final HandlerThread cameraThread;
         final HandlerThread faceThread;
         final Handler faceHandler;
-        CameraStop(HandlerThread cameraThread, HandlerThread faceThread, Handler faceHandler) {
+        final ImageReader imageReader;
+        CameraStop(HandlerThread cameraThread, HandlerThread faceThread, Handler faceHandler,
+                   ImageReader imageReader) {
             this.cameraThread = cameraThread;
             this.faceThread = faceThread;
             this.faceHandler = faceHandler;
+            this.imageReader = imageReader;
         }
     }
 
@@ -464,7 +469,23 @@ public final class OverlayService extends Service {
             VtuberLog.e("OverlayService", "Could not load vtuberdroid_bridge", error);
         }
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         lastDisplayRotationDegrees = getDisplayRotationDegrees();
+        if (displayManager != null) {
+            displayRotationListener = new DisplayManager.DisplayListener() {
+                @Override public void onDisplayAdded(int displayId) { }
+                @Override public void onDisplayRemoved(int displayId) { }
+                @Override public void onDisplayChanged(int displayId) {
+                    if (displayId == android.view.Display.DEFAULT_DISPLAY) {
+                        handleDisplayRotationChanged("DisplayManager callback");
+                    }
+                }
+            };
+            displayManager.registerDisplayListener(displayRotationListener,
+                    new Handler(Looper.getMainLooper()));
+            VtuberLog.i("CameraOrientation", "DisplayManager listener registered; rotation="
+                    + lastDisplayRotationDegrees + " degrees");
+        }
         faceOrientationListener = new OrientationEventListener(this) {
             @Override public void onOrientationChanged(int orientation) {
                 if (orientation == ORIENTATION_UNKNOWN) return;
@@ -709,8 +730,14 @@ public final class OverlayService extends Service {
         } else if (ACTION_CAMERA.equals(action)) {
             cameraDesiredEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
             AppSettings.prefs(this).edit().putBoolean(AppSettings.CAMERA_ENABLED, cameraDesiredEnabled).apply();
-            if (cameraDesiredEnabled) requestCameraRestart("Reinício solicitado pelo usuário", true);
-            else new Thread(this::stopCameraCapture, "vt-camera-stop").start();
+            if (cameraDesiredEnabled) {
+                requestCameraRestart("Reinício solicitado pelo usuário", true);
+            } else {
+                if (faceOrientationListener != null) faceOrientationListener.disable();
+                pendingDeviceOrientationDegrees = -1;
+                pendingDeviceOrientationSinceMs = 0L;
+                new Thread(this::stopCameraCapture, "vt-camera-stop").start();
+            }
         } else if (ACTION_MIC.equals(action)) {
             boolean enabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
             AppSettings.prefs(this).edit().putBoolean(AppSettings.MIC_ENABLED, enabled).apply();
@@ -1354,6 +1381,9 @@ public final class OverlayService extends Service {
                 Image image = null;
                 Bitmap bitmap = null;
                 try {
+                    // Do not touch a reader after its generation has been invalidated.
+                    // Teardown waits for this camera worker before closing the reader.
+                    if (!isCameraGenerationCurrent(token, ownerThread, reader)) return;
                     image = availableReader.acquireLatestImage();
                     if (image == null) return;
                     lastCameraFrameTimestamp = SystemClock.elapsedRealtime();
@@ -2085,7 +2115,9 @@ public final class OverlayService extends Service {
             }
         }
 
-        if (faceOrientationListener != null) faceOrientationListener.disable();
+        // Keep the orientation listener active during a requested restart. Disabling it
+        // here creates a blind interval in which a second device rotation can be lost.
+        // It is disabled only when FaceTrack is explicitly turned off or the service dies.
         // Preserve the last stable physical orientation across camera restarts.
         // Resetting it here caused a temporary fallback to display rotation and
         // could feed MediaPipe a differently oriented frame during every restart.
@@ -2094,9 +2126,12 @@ public final class OverlayService extends Service {
         ImageReader reader = imageReader;
         imageReader = null;
         if (reader != null) {
-            try { reader.setOnImageAvailableListener(null, null); } catch (Throwable ignored) { }
-            try { reader.close(); } catch (Throwable error) {
-                VtuberLog.w("Camera", "ImageReader.close: " + error);
+            // Detach new callbacks now, but do not close the reader yet: a callback
+            // may currently be copying YUV ByteBuffers on the camera worker. Closing
+            // ImageReader invalidates those buffers. finishCameraStop closes it only
+            // after the camera worker has completely exited.
+            try { reader.setOnImageAvailableListener(null, null); } catch (Throwable error) {
+                VtuberLog.w("Camera", "Could not detach ImageReader listener: " + error);
             }
         }
 
@@ -2115,7 +2150,7 @@ public final class OverlayService extends Service {
         freezePoseAndCloseEyes();
         // Pose/expression state is reset by the next inference worker after
         // this worker has been joined; do not race an in-flight result here.
-        return new CameraStop(oldCameraThread, oldFaceThread, oldFaceHandler);
+        return new CameraStop(oldCameraThread, oldFaceThread, oldFaceHandler, reader);
     }
 
     private void finishCameraStop(CameraStop stop) {
@@ -2124,6 +2159,14 @@ public final class OverlayService extends Service {
         // Stop frame production first. The camera worker only copies and queues
         // frames; once it exits, no new task can be submitted to FaceLandmarker.
         joinWorker(stop.cameraThread, "camera");
+        if (stop.imageReader != null) {
+            try {
+                stop.imageReader.close();
+                VtuberLog.i("Camera", "ImageReader closed after camera-worker join");
+            } catch (Throwable error) {
+                VtuberLog.w("Camera", "ImageReader close after worker shutdown failed: " + error);
+            }
+        }
 
         if (stop.faceHandler != null && stop.faceThread != null) {
             // This close is queued behind any in-flight detectForVideo call.
@@ -2190,6 +2233,9 @@ public final class OverlayService extends Service {
     }
 
     private void stopMedia() {
+        if (faceOrientationListener != null) faceOrientationListener.disable();
+        pendingDeviceOrientationDegrees = -1;
+        pendingDeviceOrientationSinceMs = 0L;
         stopMicrophone();
         stopCameraCapture();
     }
@@ -2326,6 +2372,14 @@ public final class OverlayService extends Service {
         if (orientationCallbacks != null) {
             try { unregisterComponentCallbacks(orientationCallbacks); } catch (RuntimeException ignored) { }
             orientationCallbacks = null;
+        }
+        if (displayManager != null && displayRotationListener != null) {
+            try { displayManager.unregisterDisplayListener(displayRotationListener); }
+            catch (RuntimeException error) {
+                VtuberLog.w("CameraOrientation", "Could not unregister display listener: " + error);
+            }
+            displayRotationListener = null;
+            displayManager = null;
         }
         diagnosticsHandler.removeCallbacks(runtimeDiagnostics);
         if (faceOrientationListener != null) {
