@@ -642,6 +642,7 @@ public final class OverlayService extends Service {
             poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
             neutralBlendshapeBaseline.clear();
             neutralCalibrationFrames = 0;
+            neutralCalibrationAttempts = 0;
             expressionBaselineReady = false;
             publishCameraStatus("CALIBRATING", "Olhe para a câmera com expressão neutra por aproximadamente 1 segundo.");
         } else if (ACTION_SCALE.equals(action)) {
@@ -1814,6 +1815,7 @@ public final class OverlayService extends Service {
                     poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
                     neutralBlendshapeBaseline.clear();
                     neutralCalibrationFrames = 0;
+                    neutralCalibrationAttempts = 0;
                     expressionBaselineReady = false;
                     VtuberLog.i("FaceTrack", "Face lost; pose and expression references will recalibrate");
                 }
