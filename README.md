@@ -2,6 +2,12 @@
 
 A lightweight Android Live2D overlay with native Android controls, a transparent SurfaceView, a Rust/C++ model runtime and persistent crash diagnostics.
 
+## Android compatibility
+
+- The APK is configured with `minSdk 21` so installation can be attempted on Android 5.0 (API 21) and newer.
+- **Android 9.0 (API 28) or newer is required for supported FaceTrack operation.** The app uses MediaPipe Tasks Vision 1.2.3 / Face Landmarker, whose supported Android baseline is API 28. On Android 5 through Android 8.1, installation may succeed but FaceTrack initialization, native libraries, GPU acceleration, or other runtime features may fail. Those Android versions are experimental and are not supported or verified. No Android 5 compatibility build or legacy tracker is included.
+- For reliable use, install on Android 9 (API 28) or newer with a compatible camera, GLES driver and `arm64-v8a` CPU ABI.
+
 ## Current implementation
 
 - Native Android controls and WindowManager floating overlay.
@@ -10,7 +16,7 @@ A lightweight Android Live2D overlay with native Android controls, a transparent
 - Transparent overlay surface: clear alpha to zero, then draw model geometry.
 - Mocari ModelAnimator evaluates model physics, starts an idle/first available motion, and provides eye-blink, breath and lip-sync controllers.
 - Microphone RMS is passed to the model's LipSync controller.
-- Camera2 supports front/back selection, configurable capture sizes from 160×120 through 4K when the device advertises them, and requested rates from 12 to 60 FPS. The actual stream size and FPS are negotiated against device-supported outputs. Face inference samples the YUV stream directly at a maximum of 640×480.
+- Camera2 supports front/back selection, configurable capture sizes from 160×120 through 4K when the device advertises them, and requested rates from 12 to 60 FPS. The actual stream size and FPS are negotiated against device-supported outputs. The `original` capture choice selects a normal real-time video stream with a non-square camera aspect ratio instead of blindly selecting the largest YUV output.
 - MediaPipe Face Landmarker runs locally on the phone and returns a 478-point face mesh, 52 facial blendshape coefficients and a 4x4 facial transformation matrix.
 - FaceTrack maps head rotation, eye gaze, independent blinks, jaw opening, smile/frown, mouth press/pucker, left/right brow movement, left/right eye squint and cheek movement through JNI into cached Cubism parameter indices.
 - Camera2 capture and Face Landmarker inference run on separate serialized workers. The YUV camera buffer is copied and released before inference; only one copied frame can be queued at a time, and shutdown waits for capture to stop before closing the model task.
@@ -83,7 +89,7 @@ GitHub Actions compiles the Rust engine for arm64-v8a, then assembles the Androi
 
 The Face Landmarker emits facial action coefficients, not semantic emotion labels. The app maps brow-down, eye-squint, mouth-frown, mouth-press and related coefficients to standard Cubism parameters; the visible result depends on whether the selected Live2D model actually defines those parameters. Gaze similarly requires ParamEyeBallX/ParamEyeBallY. The model is not expected to infer every emotion reliably under all lighting and camera conditions. Keep a neutral face for the first second after enabling camera tracking so the per-session baseline is not calibrated from a smile or frown.
 
-The OpenGL ES backend needs a compatible GLES 3.0+ driver. Vulkan is not selected or used by the current Android engine. Android API 28 (Android 9) is the minimum for MediaPipe Tasks 1.2.3; arm64-v8a is the packaged ABI.
+The OpenGL ES backend needs a compatible GLES 3.0+ driver. Vulkan is not selected or used by the current Android engine. Android API 28 (Android 9) is the supported minimum for MediaPipe Tasks 1.2.3; the APK manifest allows installation from API 21 only as an experimental compatibility attempt. `arm64-v8a` is the packaged ABI.
 
 CI success verifies compilation and APK packaging, not runtime behavior on every device. Test overlay alpha and EGL/GL behavior on physical devices.
 
