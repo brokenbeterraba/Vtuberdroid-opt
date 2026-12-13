@@ -754,12 +754,12 @@ impl Engine {
 fn resolve_parameter_index(parameter_ids: &[String], aliases: &[&str]) -> Option<usize> {
     // Prefer exact standard IDs before case-insensitive aliases.
     for alias in aliases {
-        if let Some(index) = parameter_ids.iter().position(|id| id == alias) {
+        if let Some(index) = parameter_ids.iter().position(|id| id.as_str() == *alias) {
             return Some(index);
         }
     }
     for alias in aliases {
-        if let Some(index) = parameter_ids.iter().position(|id| id.eq_ignore_ascii_case(alias)) {
+        if let Some(index) = parameter_ids.iter().position(|id| id.eq_ignore_ascii_case(*alias)) {
             return Some(index);
         }
     }
