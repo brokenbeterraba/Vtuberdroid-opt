@@ -1350,13 +1350,32 @@ public final class OverlayService extends Service {
             final Rect activeArrayRect = activeArrayValue == null ? null : new Rect(activeArrayValue);
             final int activeArrayWidth = activeArrayRect == null ? wantedWidth : activeArrayRect.width();
             final int activeArrayHeight = activeArrayRect == null ? wantedHeight : activeArrayRect.height();
-            int[][] outputSizes = new int[sizes.length][2];
-            for (int i = 0; i < sizes.length; i++) {
-                outputSizes[i][0] = sizes[i].getWidth();
-                outputSizes[i][1] = sizes[i].getHeight();
+            // Prefer only regular stream sizes whose reported minimum frame duration
+            // can sustain the requested FPS. Some cameras expose high pixel counts that
+            // are only practical at 15 FPS; selecting those and later clamping the AE range
+            // would silently violate a 30/60 FPS setting.
+            final int requestedCameraFps = AppSettings.cameraFps(this);
+            java.util.ArrayList<Size> fpsCompatibleSizes = new java.util.ArrayList<>();
+            for (Size candidate : sizes) {
+                long minimumDuration = map.getOutputMinFrameDuration(
+                        android.graphics.ImageFormat.YUV_420_888, candidate);
+                if (CameraFrameGeometry.supportsFrameRate(minimumDuration, requestedCameraFps)) {
+                    fpsCompatibleSizes.add(candidate);
+                }
+            }
+            Size[] selectionSizes = fpsCompatibleSizes.isEmpty()
+                    ? sizes : fpsCompatibleSizes.toArray(new Size[0]);
+            int[][] outputSizes = new int[selectionSizes.length][2];
+            for (int i = 0; i < selectionSizes.length; i++) {
+                outputSizes[i][0] = selectionSizes[i].getWidth();
+                outputSizes[i][1] = selectionSizes[i].getHeight();
             }
             int[] selectedSize = CameraFrameGeometry.chooseStreamSize(
                     outputSizes, activeArrayWidth, activeArrayHeight, streamRequest[0], streamRequest[1]);
+            VtuberLog.i("Camera", "FPS-compatible stream candidates="
+                    + fpsCompatibleSizes.size() + "/" + sizes.length
+                    + " for requested=" + requestedCameraFps + " FPS"
+                    + (fpsCompatibleSizes.isEmpty() ? "; no duration metadata match, using best available stream" : ""));
             final Size chosen = new Size(selectedSize[0], selectedSize[1]);
             Integer sensor = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
             cameraSensorOrientation = sensor == null ? 0 : sensor;
