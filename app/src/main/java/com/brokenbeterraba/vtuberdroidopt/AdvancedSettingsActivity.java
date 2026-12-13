@@ -59,6 +59,9 @@ public final class AdvancedSettingsActivity extends Activity {
         addSeek(root, "Direção do olhar", AppSettings.SENSITIVITY_GAZE, 50, 250, 135, "%");
         addSeek(root, "Expressões (sobrancelhas, sorriso e olhos)", AppSettings.SENSITIVITY_EXPRESSION, 50, 250, 160, "%");
         addSeek(root, "Suavização do movimento", AppSettings.SMOOTHING, 0, 95, 40, "%");
+        addNote(root, "Lip sync pelo microfone (independente da câmera)");
+        addSeek(root, "Sensibilidade do microfone", AppSettings.MIC_LIPSYNC_SENSITIVITY, 50, 300, 100, "%");
+        addSeek(root, "Filtro de ruído do microfone", AppSettings.MIC_NOISE_GATE, 0, 30, 8, "‰");
 
         addSpinner(root, "Recalibração automática", new String[]{
                 "Fixo — não recalibrar automaticamente",
