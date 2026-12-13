@@ -224,6 +224,8 @@ public final class OverlayService extends Service {
     private volatile long lastCameraFrameTimestamp;
     private volatile long lastFaceResultTimestamp;
     private volatile long lastInferenceCompletedTimestamp;
+    private volatile long faceTrackerStartupTimestampMs;
+    private static final long FACE_TRACKER_STARTUP_GRACE_MS = 30_000L;
     private volatile String faceLandmarkerInitError;
     private volatile boolean cameraDesiredEnabled;
     private volatile boolean cameraRestartPending;
@@ -298,6 +300,14 @@ public final class OverlayService extends Service {
                 publishCameraStatus("STALLED", "Câmera aberta, mas sem quadros há "
                         + (frameAge == Long.MAX_VALUE ? "mais de 4" : (frameAge / 1000)) + " s.");
                 scheduleCameraRecovery("Fluxo de quadros da câmera parou");
+            } else if (lastInferenceCompletedTimestamp == 0L
+                    && FaceTrackStartupGate.shouldWaitForFirstInference(
+                            faceTrackerStartupTimestampMs, now, FACE_TRACKER_STARTUP_GRACE_MS)) {
+                // First model initialization/inference can take several seconds on
+                // older GPUs. Do not repeatedly destroy the VIDEO task during startup.
+                publishCameraStatus("TRACKER_INITIALIZING", faceLandmarker == null
+                        ? "Carregando o modelo facial e inicializando o acelerador…"
+                        : "Modelo carregado; aguardando a primeira inferência facial…");
             } else if (inferenceAge > 8000L) {
                 publishCameraStatus("TRACKER_STALLED", "A câmera recebe quadros, mas o FaceLandmarker não conclui inferências.");
                 scheduleCameraRecovery("Inferência facial sem resposta");
@@ -1272,6 +1282,8 @@ public final class OverlayService extends Service {
         lastCameraFrameTimestamp = 0L;
         lastFaceResultTimestamp = 0L;
         lastInferenceCompletedTimestamp = 0L;
+        faceTrackerStartupTimestampMs = SystemClock.elapsedRealtime();
+        faceLandmarker = null;
         faceLandmarkerInitError = null;
         poseCalibrationFrames = 0;
         poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
