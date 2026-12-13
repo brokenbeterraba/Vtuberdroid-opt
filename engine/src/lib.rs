@@ -409,6 +409,10 @@ impl Engine {
         ];
         let face_parameter_indices = face_parameter_aliases
             .map(|aliases| resolve_parameter_index(runtime.parameter_ids(), aliases));
+        info!("[ModelDiagnostics] model={} parameter_count={} parameters={}",
+            model_path.display(), runtime.parameter_ids().len(), runtime.parameter_ids().join(", "));
+        info!("[ModelDiagnostics] physics3={} expressions={} motion_groups={}",
+            model_physics_loaded, runtime.model().expressions().len(), runtime.model().motions().len());
         let body_parameter_ids = ["ParamBodyAngleX", "ParamBodyAngleY", "ParamBodyAngleZ"];
         let body_parameter_aliases: [&[&str]; 3] = [
             &["ParamBodyAngleX", "BodyAngleX"],
