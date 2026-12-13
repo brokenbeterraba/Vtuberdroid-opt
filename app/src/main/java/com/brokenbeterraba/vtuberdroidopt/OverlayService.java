@@ -1030,7 +1030,7 @@ public final class OverlayService extends Service {
 
             final ImageReader reader = ImageReader.newInstance(
                     chosen.getWidth(), chosen.getHeight(),
-                    android.graphics.ImageFormat.YUV_420_888, 3);
+                    android.graphics.ImageFormat.YUV_420_888, 2);
             imageReader = reader;
             final AtomicBoolean faceFrameInFlight = new AtomicBoolean(false);
             FaceLandmarker.FaceLandmarkerOptions faceOptions =
@@ -1547,8 +1547,14 @@ public final class OverlayService extends Service {
     }
 
     private Bitmap yuv420ToBitmap(Image image) {
-        int width = image.getWidth();
-        int height = image.getHeight();
+        int sourceWidth = image.getWidth();
+        int sourceHeight = image.getHeight();
+        if (sourceWidth <= 0 || sourceHeight <= 0) return null;
+        // Convert directly at the FaceTrack input ceiling instead of allocating a
+        // full-resolution ARGB bitmap and then allocating a second scaled bitmap.
+        float scale = Math.min(1.0f, Math.min(640.0f / sourceWidth, 480.0f / sourceHeight));
+        int width = Math.max(1, Math.round(sourceWidth * scale));
+        int height = Math.max(1, Math.round(sourceHeight * scale));
         Image.Plane[] planes = image.getPlanes();
         if (planes == null || planes.length < 3) return null;
         ByteBuffer yBuffer = planes[0].getBuffer();
@@ -1558,24 +1564,28 @@ public final class OverlayService extends Service {
         int yLimit = yBuffer.limit(), uLimit = uBuffer.limit(), vLimit = vBuffer.limit();
         int yStride = planes[0].getRowStride();
         int uvStride = planes[1].getRowStride();
-        int uvPixelStride = planes[1].getPixelStride();
+        int vStride = planes[2].getRowStride();
+        int uPixelStride = planes[1].getPixelStride();
+        int vPixelStride = planes[2].getPixelStride();
         int[] pixels = new int[width * height];
         for (int row = 0; row < height; row++) {
-            int yRow = yBase + row * yStride;
-            int uvRow = uBase + (row >> 1) * uvStride;
-            int vvRow = vBase + (row >> 1) * planes[2].getRowStride();
+            int sourceY = Math.min(sourceHeight - 1, (int) ((row + 0.5f) * sourceHeight / height));
+            int yRow = yBase + sourceY * yStride;
+            int uvRow = uBase + (sourceY >> 1) * uvStride;
+            int vvRow = vBase + (sourceY >> 1) * vStride;
             for (int col = 0; col < width; col++) {
-                int yi = yRow + col;
-                int ui = uvRow + (col >> 1) * uvPixelStride;
-                int vi = vvRow + (col >> 1) * planes[2].getPixelStride();
+                int sourceX = Math.min(sourceWidth - 1, (int) ((col + 0.5f) * sourceWidth / width));
+                int yi = yRow + sourceX;
+                int ui = uvRow + (sourceX >> 1) * uPixelStride;
+                int vi = vvRow + (sourceX >> 1) * vPixelStride;
                 if (yi >= yLimit || ui >= uLimit || vi >= vLimit) return null;
                 int y = yBuffer.get(yi) & 0xff;
                 int u = (uBuffer.get(ui) & 0xff) - 128;
                 int v = (vBuffer.get(vi) & 0xff) - 128;
-                int c = Math.max(0, y - 16);
-                int red = clamp255((298 * c + 409 * v + 128) >> 8);
-                int green = clamp255((298 * c - 100 * u - 208 * v + 128) >> 8);
-                int blue = clamp255((298 * c + 516 * u + 128) >> 8);
+                int luminance = Math.max(0, y - 16);
+                int red = clamp255((298 * luminance + 409 * v + 128) >> 8);
+                int green = clamp255((298 * luminance - 100 * u - 208 * v + 128) >> 8);
+                int blue = clamp255((298 * luminance + 516 * u + 128) >> 8);
                 pixels[row * width + col] = 0xff000000 | (red << 16) | (green << 8) | blue;
             }
         }
