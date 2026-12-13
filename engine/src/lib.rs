@@ -48,7 +48,8 @@ static FACE_CHEEK_PUFF_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_SMOOTHING_BITS: AtomicU32 = AtomicU32::new(0.65f32.to_bits());
 static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(512);
 static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(64);
-static RENDER_FPS: AtomicU32 = AtomicU32::new(24);
+static RENDER_FPS: AtomicU32 = AtomicU32::new(30);
+static PHYSICS_FPS: AtomicU32 = AtomicU32::new(60);
 
 const MAX_SOURCE_TEXTURE_SIDE: u32 = 4096;
 const MAX_TOTAL_TEXTURE_BYTES: u64 = 100 * 1024 * 1024;
@@ -157,6 +158,7 @@ struct Engine {
     config: wgpu::SurfaceConfiguration,
     avatar: LoadedAvatar,
     last_frame: Instant,
+    physics_accumulator: f32,
     smoothed_face: [f32; 14],
 }
 
@@ -279,6 +281,7 @@ impl Engine {
             config,
             avatar,
             last_frame: Instant::now(),
+            physics_accumulator: 0.0,
             smoothed_face: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         })
     }
@@ -505,13 +508,12 @@ impl Engine {
                 self.avatar.runtime.set_parameter_by_index(*parameter_index, value);
             }
         }
-        // Apply model-authored Cubism physics when the model includes physics3.json.
-        self.avatar.runtime.apply_physics(delta);
-
-        // Fallback body inertia for models without a physics3.json. This does
-        // not invent hair rigging: it drives the standard body-angle parameters
-        // when the model exposes them, adding a small damped lag behind head motion.
-        let dt = delta.clamp(0.001, 0.05);
+        // Physics runs on its own fixed-step clock. When physics FPS exceeds render FPS,
+        // multiple simulation steps are evaluated before the next visible frame.
+        let physics_fps = PHYSICS_FPS.load(Ordering::Relaxed).clamp(10, 120) as f32;
+        let physics_step = 1.0 / physics_fps;
+        self.physics_accumulator = (self.physics_accumulator + delta.clamp(0.0, MAX_FRAME_DELTA))
+            .min(physics_step * 5.0);
         let body_targets = if face_active {
             [
                 (self.smoothed_face[0] * 0.12).clamp(-8.0, 8.0),
@@ -521,19 +523,30 @@ impl Engine {
         } else {
             [0.0, 0.0, 0.0]
         };
-        if !self.avatar.model_physics_loaded {
-        for axis in 0..3 {
-            let acceleration = (body_targets[axis] - self.avatar.body_spring[axis]) * 30.0
-                - self.avatar.body_velocity[axis] * 9.0;
-            self.avatar.body_velocity[axis] += acceleration * dt;
-            self.avatar.body_spring[axis] =
-                (self.avatar.body_spring[axis] + self.avatar.body_velocity[axis] * dt)
-                    .clamp(-10.0, 10.0);
-            if let Some(parameter_index) = self.avatar.body_parameter_indices[axis] {
-                self.avatar.runtime.set_parameter_by_index(
-                    parameter_index, self.avatar.body_spring[axis]);
+        let mut physics_steps = 0;
+        while self.physics_accumulator >= physics_step && physics_steps < 5 {
+            // Keep the model-authored physics3.json simulation at a stable timestep.
+            self.avatar.runtime.apply_physics(physics_step);
+            if !self.avatar.model_physics_loaded {
+                for axis in 0..3 {
+                    let acceleration = (body_targets[axis] - self.avatar.body_spring[axis]) * 30.0
+                        - self.avatar.body_velocity[axis] * 9.0;
+                    self.avatar.body_velocity[axis] += acceleration * physics_step;
+                    self.avatar.body_spring[axis] =
+                        (self.avatar.body_spring[axis] + self.avatar.body_velocity[axis] * physics_step)
+                            .clamp(-10.0, 10.0);
+                    if let Some(parameter_index) = self.avatar.body_parameter_indices[axis] {
+                        self.avatar.runtime.set_parameter_by_index(
+                            parameter_index, self.avatar.body_spring[axis]);
+                    }
+                }
             }
+            self.physics_accumulator -= physics_step;
+            physics_steps += 1;
         }
+        // If the device stalls, discard excessive backlog instead of entering a spiral of death.
+        if physics_steps == 5 && self.physics_accumulator >= physics_step {
+            self.physics_accumulator = 0.0;
         }
 
         self.avatar.runtime.update_meshes()
@@ -673,7 +686,7 @@ pub extern "C" fn vtuber_engine_run(
 
         while ENGINE_SESSION.load(Ordering::Acquire) == session {
             let frame_start = Instant::now();
-            let target_fps = RENDER_FPS.load(Ordering::Relaxed).clamp(10, 30) as u64;
+            let target_fps = RENDER_FPS.load(Ordering::Relaxed).clamp(10, 60) as u64;
             let frame_interval = Duration::from_nanos(1_000_000_000 / target_fps);
             let next_width = SURFACE_WIDTH.load(Ordering::Relaxed).max(1);
             let next_height = SURFACE_HEIGHT.load(Ordering::Relaxed).max(1);
@@ -756,9 +769,10 @@ pub extern "C" fn vtuber_engine_set_face_tracking(
 
 #[no_mangle]
 pub extern "C" fn vtuber_engine_set_texture_config(
-    max_texture_side: u32, memory_budget_mb: u32, render_fps: u32,
+    max_texture_side: u32, memory_budget_mb: u32, render_fps: u32, physics_fps: u32,
 ) {
     TEXTURE_SIDE.store(max_texture_side.clamp(128, 2048), Ordering::Relaxed);
     TEXTURE_BUDGET_MB.store(memory_budget_mb.clamp(8, 100), Ordering::Relaxed);
-    RENDER_FPS.store(render_fps.clamp(10, 30), Ordering::Relaxed);
+    RENDER_FPS.store(render_fps.clamp(10, 60), Ordering::Relaxed);
+    PHYSICS_FPS.store(physics_fps.clamp(10, 120), Ordering::Relaxed);
 }
