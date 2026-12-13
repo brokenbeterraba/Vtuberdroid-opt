@@ -207,6 +207,7 @@ public final class OverlayService extends Service {
     private Thread audioThread;
     private volatile boolean micRunning;
 
+    private final Object cameraStopLock = new Object();
     private volatile HandlerThread cameraThread;
     private volatile Handler cameraHandler;
     private volatile HandlerThread faceThread;
@@ -415,11 +416,26 @@ public final class OverlayService extends Service {
         cameraRestartPending = true;
         publishCameraStatus("RESTARTING", reason + ". Encerrando a sessão antiga antes de abrir outra.");
         Thread teardown = new Thread(() -> {
-            stopCameraCapture();
-            new Handler(Looper.getMainLooper()).post(() -> {
-                cameraRestartPending = false;
-                if (cameraDesiredEnabled) startCameraCapture();
-            });
+            long startedAt = SystemClock.elapsedRealtime();
+            try {
+                stopCameraCapture();
+            } catch (Throwable error) {
+                VtuberLog.e("Camera", "Camera teardown failed during orientation/config restart", error);
+            } finally {
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    cameraRestartPending = false;
+                    if (cameraDesiredEnabled) {
+                        try {
+                            startCameraCapture();
+                            VtuberLog.i("CameraOrientation", "Camera restart path completed in "
+                                    + (SystemClock.elapsedRealtime() - startedAt) + " ms");
+                        } catch (Throwable error) {
+                            VtuberLog.e("Camera", "Camera reopen failed after teardown", error);
+                            scheduleCameraRecovery("Falha ao reabrir a câmera após mudança de orientação");
+                        }
+                    }
+                });
+            }
         }, "vt-camera-restart");
         teardown.setPriority(Thread.NORM_PRIORITY);
         teardown.start();
@@ -1665,9 +1681,9 @@ public final class OverlayService extends Service {
     private String physicalOrientationLabel(int degrees) {
         switch (degrees) {
             case 0: return "retrato normal";
-            case 90: return "paisagem 90 graus";
-            case 180: return "retrato invertido";
-            case 270: return "paisagem 270 graus";
+            case 90: return "lado esquerdo no topo (90 graus)";
+            case 180: return "retrato invertido (180 graus)";
+            case 270: return "lado direito no topo (270 graus)";
             default: return "desconhecida";
         }
     }
@@ -2081,11 +2097,16 @@ public final class OverlayService extends Service {
     }
 
     private void stopCameraCapture() {
-        final CameraStop stop;
-        synchronized (this) {
-            stop = stopCameraCaptureLocked();
+        // Serialize all teardown callers. Without this lock, a second stop could
+        // observe faceThread=null while the first caller is still executing inference,
+        // then close FaceLandmarker concurrently with detectForVideo().
+        synchronized (cameraStopLock) {
+            final CameraStop stop;
+            synchronized (this) {
+                stop = stopCameraCaptureLocked();
+            }
+            finishCameraStop(stop);
         }
-        finishCameraStop(stop);
     }
 
     // This method only invalidates and detaches resources while holding the
