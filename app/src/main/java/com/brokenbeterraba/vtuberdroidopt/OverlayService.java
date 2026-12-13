@@ -16,6 +16,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.camera2.CameraAccessException;
+import android.hardware.display.DisplayManager;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
@@ -197,6 +198,9 @@ public final class OverlayService extends Service {
     private volatile int deviceOrientationDegrees = -1;
     private volatile int pendingDeviceOrientationDegrees = -1;
     private volatile long pendingDeviceOrientationSinceMs;
+    private volatile int lastDisplayRotationDegrees = -1;
+    private volatile long lastOrientationRestartAtMs;
+    private static final long ORIENTATION_RESTART_DEBOUNCE_MS = 1200L;
 
     private AudioRecord audioRecord;
     private Thread audioThread;
@@ -461,6 +465,7 @@ public final class OverlayService extends Service {
             VtuberLog.e("OverlayService", "Could not load vtuberdroid_bridge", error);
         }
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        lastDisplayRotationDegrees = getDisplayRotationDegrees();
         faceOrientationListener = new OrientationEventListener(this) {
             @Override public void onOrientationChanged(int orientation) {
                 if (orientation == ORIENTATION_UNKNOWN) return;
@@ -471,6 +476,7 @@ public final class OverlayService extends Service {
         orientationCallbacks = new ComponentCallbacks() {
             @Override public void onConfigurationChanged(Configuration configuration) {
                 applyOrientationLayout(configuration.orientation == Configuration.ORIENTATION_LANDSCAPE);
+                handleDisplayRotationChanged("configuration callback");
                 if (touchCaptureRequested && touchInputService != null) startRemoteTouchCapture();
             }
             @Override public void onLowMemory() { }
@@ -1618,7 +1624,64 @@ public final class OverlayService extends Service {
         pendingDeviceOrientationDegrees = -1;
         pendingDeviceOrientationSinceMs = 0L;
         VtuberLog.i("CameraOrientation", "Stable physical orientation changed "
-                + previous + " -> " + candidate + " degrees");
+                + previous + " -> " + candidate + " degrees; label="
+                + physicalOrientationLabel(candidate) + "; display="
+                + getDisplayRotationDegrees() + " degrees");
+        if (previous >= 0 && previous != candidate) {
+            requestOrientationCameraRestart("Orientação física mudou de " + previous
+                    + "° para " + candidate + "° (" + physicalOrientationLabel(candidate) + ")");
+        }
+    }
+
+    private String physicalOrientationLabel(int degrees) {
+        switch (degrees) {
+            case 0: return "retrato normal";
+            case 90: return "paisagem invertida";
+            case 180: return "retrato invertido";
+            case 270: return "paisagem normal";
+            default: return "desconhecida";
+        }
+    }
+
+    private int getDisplayRotationDegrees() {
+        try {
+            switch (windowManager.getDefaultDisplay().getRotation()) {
+                case Surface.ROTATION_90: return 90;
+                case Surface.ROTATION_180: return 180;
+                case Surface.ROTATION_270: return 270;
+                default: return 0;
+            }
+        } catch (Throwable error) {
+            VtuberLog.w("CameraOrientation", "Could not read display rotation: " + error);
+            return -1;
+        }
+    }
+
+    private void handleDisplayRotationChanged(String source) {
+        int current = getDisplayRotationDegrees();
+        if (current < 0) return;
+        int previous = lastDisplayRotationDegrees;
+        if (previous == current) return;
+        lastDisplayRotationDegrees = current;
+        VtuberLog.i("CameraOrientation", "Display rotation changed " + previous + " -> "
+                + current + " degrees; source=" + source + "; physical="
+                + deviceOrientationDegrees + " degrees");
+        if (previous >= 0) {
+            requestOrientationCameraRestart("Rotação da tela mudou de " + previous
+                    + "° para " + current + "°");
+        }
+    }
+
+    private void requestOrientationCameraRestart(String reason) {
+        if (!cameraDesiredEnabled) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastOrientationRestartAtMs < ORIENTATION_RESTART_DEBOUNCE_MS) {
+            VtuberLog.i("CameraOrientation", "Restart coalesced by debounce: " + reason);
+            return;
+        }
+        lastOrientationRestartAtMs = now;
+        VtuberLog.i("CameraOrientation", "Scheduling fast camera restart: " + reason);
+        requestCameraRestart(reason, false);
     }
 
     private int getCameraRotationDegrees(CameraCharacteristics characteristics) {
@@ -1653,6 +1716,8 @@ public final class OverlayService extends Service {
             VtuberLog.i("CameraOrientation", "Input rotation=" + result
                     + " sensor=" + cameraSensorOrientation
                     + " physical-clockwise=" + deviceOrientationDegrees
+                    + " physical-label=" + physicalOrientationLabel(deviceOrientationDegrees)
+                    + " display-clockwise=" + getDisplayRotationDegrees()
                     + " source=" + (deviceOrientationDegrees >= 0 ? "stable-physical-sensor" : "display-fallback")
                     + " facing=" + (front ? "front" : "back"));
             lastCameraRotation = result;
@@ -2011,7 +2076,9 @@ public final class OverlayService extends Service {
         }
 
         if (faceOrientationListener != null) faceOrientationListener.disable();
-        deviceOrientationDegrees = -1;
+        // Preserve the last stable physical orientation across camera restarts.
+        // Resetting it here caused a temporary fallback to display rotation and
+        // could feed MediaPipe a differently oriented frame during every restart.
         pendingDeviceOrientationDegrees = -1;
         pendingDeviceOrientationSinceMs = 0L;
         ImageReader reader = imageReader;
