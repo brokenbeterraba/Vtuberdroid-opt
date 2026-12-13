@@ -19,6 +19,7 @@ public final class AdvancedSettingsActivity extends Activity {
     private android.content.SharedPreferences prefs;
 
     @Override protected void onCreate(Bundle state) {
+        ThemeHelper.apply(this);
         super.onCreate(state);
         prefs = AppSettings.prefs(this);
         int pad = dp(16);
@@ -36,7 +37,9 @@ public final class AdvancedSettingsActivity extends Activity {
         root.addView(title);
         addNote(root, "Configuração móvel recomendada para rastreamento estável: câmera frontal, captura 640 × 480, entrada facial limitada a 480 × 360 e orçamento de texturas de 64 MB. A malha facial permanece completa; apenas a imagem de entrada é reduzida.");
 
-        addSpinner(root, "Tema do aplicativo", new String[]{"Automático do sistema", "Claro", "Escuro"},\n                AppSettings.APP_THEME, new String[]{"system","light","dark"}, "system");\n        addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
+        addSpinner(root, "Tema do aplicativo", new String[]{"Automático do sistema", "Claro", "Escuro"},
+                AppSettings.APP_THEME, new String[]{"system","light","dark"}, "system");
+        addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
         addSpinner(root, "Resolução da captura facial", new String[]{"160 × 120", "320 × 240", "640 × 480 (padrão)", "1280 × 720 (720p)", "1920 × 1080 (1080p)", "3840 × 2160 (4K)"},
                 AppSettings.CAMERA_SIZE, new String[]{"160x120","320x240","640x480","1280x720","1920x1080","3840x2160"}, "640x480");
@@ -48,8 +51,10 @@ public final class AdvancedSettingsActivity extends Activity {
                 AppSettings.PHYSICS_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
         addSpinner(root, "Resolução máxima das texturas (4096 preserva texturas Live2D originais)", new String[]{"512 px", "1024 px", "2048 px", "4096 px (original)"},
                 AppSettings.TEXTURE_SIDE, new String[]{"512","1024","2048","4096"}, "2048");
-        addSpinner(root, "Orçamento de memória de texturas", new String[]{"64 MB", "128 MB", "192 MB", "256 MB"},
-                AppSettings.TEXTURE_BUDGET, new String[]{"64","128","192","256"}, "128");
+        prefs.edit().putString(AppSettings.TEXTURE_BUDGET,
+                String.valueOf(AppSettings.textureBudget(this))).apply();
+        addSpinner(root, "Orçamento de memória de texturas", new String[]{"32 MB", "64 MB (padrão)", "80 MB", "100 MB"},
+                AppSettings.TEXTURE_BUDGET, new String[]{"32","64","80","100"}, "64");
 
         addNote(root, "Sensibilidade do rastreamento facial");
         addSeek(root, "Movimento da cabeça (esquerda/direita)", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
@@ -77,7 +82,7 @@ public final class AdvancedSettingsActivity extends Activity {
         root.addView(eyeGeometry);
         CheckBox linkBlink = new CheckBox(this);
         linkBlink.setText("Vincular os olhos quando o rosto estiver virado");
-        linkBlink.setTextColor(Color.DKGRAY);
+        linkBlink.setTextColor(ThemeHelper.secondaryText(this));
         linkBlink.setChecked(AppSettings.linkBlinkWhenTurned(this));
         root.addView(linkBlink);
         addSeek(root, "Ângulo para vincular os olhos", AppSettings.BLINK_LINK_ANGLE, 15, 45, 28, "°");
