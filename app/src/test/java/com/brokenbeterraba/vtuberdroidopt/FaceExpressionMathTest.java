@@ -72,6 +72,16 @@ public final class FaceExpressionMathTest {
                 275f / 480f, 196f / 360f,
                 480, 360);
         assertEquals(zeroDegrees, ninetyDegrees, 0.0001f);
+
+        // Swapping dimensions only because metadata says 90 degrees would
+        // distort pixel distances and therefore changes the derived mouth ratio.
+        float wronglySwapped = FaceExpressionMath.mouthOpenFromLandmarks(
+                240f / 480f, 190f / 360f,
+                240f / 480f, 202f / 360f,
+                205f / 480f, 196f / 360f,
+                275f / 480f, 196f / 360f,
+                360, 480);
+        assertTrue(Math.abs(zeroDegrees - wronglySwapped) > 0.01f);
     }
 
     @Test public void mouthOpeningRejectsInvalidImageDimensionsAndValues() {
