@@ -692,6 +692,14 @@ public final class MainActivity extends Activity {
         if (!modelFile.getAbsolutePath().equals(selectedModelPath)) {
             selectModel(modelFile, modelDisplayName(modelFile));
         }
+        String modelKey = modelPreferenceKey(modelFile) + ":face_expression";
+        android.content.SharedPreferences appearance =
+                getSharedPreferences("vtuberdroid_models", MODE_PRIVATE);
+        if (OverlayService.ACTION_EXPRESSION.equals(action) && assetPath != null) {
+            appearance.edit().putString(modelKey, assetPath).apply();
+        } else if (OverlayService.ACTION_STOP_EXPRESSIONS.equals(action)) {
+            appearance.edit().remove(modelKey).apply();
+        }
         if (!overlayStarted) {
             startOverlay();
             if (!overlayStarted) return;
