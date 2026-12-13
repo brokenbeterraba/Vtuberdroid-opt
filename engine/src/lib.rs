@@ -30,6 +30,7 @@ static PANIC_HOOK: Once = Once::new();
 static SURFACE_WIDTH: AtomicU32 = AtomicU32::new(220);
 static SURFACE_HEIGHT: AtomicU32 = AtomicU32::new(260);
 static LIP_SYNC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static LIP_SYNC_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FACE_TRACKING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FACE_YAW_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_PITCH_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
@@ -653,7 +654,13 @@ impl Engine {
         let roll = self.smoothed_face[2] * -0.5;
         let lip_level = f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed))
             .clamp(0.0, 1.0);
-        let mouth_open = self.smoothed_face[7].clamp(0.0, 1.0).max(lip_level);
+        // The microphone owns mouth opening exclusively while active, including
+        // silence. Otherwise the calibrated face-jaw channel is authoritative.
+        let mouth_open = if LIP_SYNC_ACTIVE.load(Ordering::Relaxed) {
+            lip_level
+        } else {
+            self.smoothed_face[7].clamp(0.0, 1.0)
+        };
         let values = [
             yaw, pitch, roll,
             self.smoothed_face[3].clamp(-1.0, 1.0),
@@ -1082,6 +1089,11 @@ pub extern "C" fn vtuber_engine_set_lip_sync(level: f32) {
     if level.is_finite() {
         LIP_SYNC_LEVEL_BITS.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_lip_sync_active(active: bool) {
+    LIP_SYNC_ACTIVE.store(active, Ordering::Relaxed);
 }
 
 #[no_mangle]
