@@ -136,14 +136,16 @@ public final class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText(AppSettings.text(this, "VtuberDroid Opt"));
-        title.setTextSize(24);
-        title.setTextColor(ThemeHelper.primaryText(this));
+        title.setText("VtuberDroid");
+        title.setTextSize(29);
+        title.setGravity(Gravity.CENTER);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setTextColor(ThemeHelper.accent(this));
         root.addView(title);
-
         TextView subtitle = new TextView(this);
-        subtitle.setText(AppSettings.text(this, "Live2D nativo • overlay transparente • baixo consumo"));
-        subtitle.setTextSize(13);
+        subtitle.setText("by brokenbeterraba");
+        subtitle.setTextSize(11);
+        subtitle.setGravity(Gravity.CENTER);
         subtitle.setTextColor(ThemeHelper.secondaryText(this));
         root.addView(subtitle);
 
@@ -240,10 +242,6 @@ public final class MainActivity extends Activity {
         });
         root.addView(touchGazeSwitch);
 
-        Button touchDebug = button("Configurar Depuração Wi-Fi / olhar por toque");
-        touchDebug.setOnClickListener(v ->
-                startActivity(new Intent(this, TouchDebugActivity.class)));
-        root.addView(touchDebug);
         TextView touchNote = new TextView(this);
         touchNote.setText("A captura é opcional. Depois de iniciada, continua mesmo se você sair da tela de depuração; para encerrar, use Parar captura ADB.");
         touchNote.setTextSize(12);
@@ -290,27 +288,6 @@ public final class MainActivity extends Activity {
         Button chooseJson = button("Selecionar arquivo JSON do modelo (.model3.json)");
         chooseJson.setOnClickListener(v -> chooseModelJson());
         root.addView(chooseJson);
-
-        Button faceDiagnostics = button("Diagnóstico visual FaceTrack (câmera + pontos)");
-        faceDiagnostics.setOnClickListener(v -> {
-            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
-                Toast.makeText(this, "Conceda a câmera e abra o diagnóstico novamente.", Toast.LENGTH_LONG).show();
-                return;
-            }
-            sendBoolean(OverlayService.ACTION_CAMERA, true);
-            startActivity(new Intent(this, FaceTrackDiagnosticsActivity.class));
-        });
-        root.addView(faceDiagnostics);
-
-        Button exportLogs = button("Salvar diagnóstico / logs");
-        exportLogs.setOnClickListener(v -> {
-            VtuberLog.i("MainActivity", "User requested diagnostic export");
-            VtuberLog.captureLogcatAsync("manual-export");
-            Toast.makeText(this, "Logs em: " + VtuberLog.getLogDirectoryPath(),
-                    Toast.LENGTH_LONG).show();
-        });
-        root.addView(exportLogs);
 
         status = new TextView(this);
         status.setTextColor(ThemeHelper.secondaryText(this));
@@ -359,7 +336,7 @@ public final class MainActivity extends Activity {
     private Button button(String text) {
         Button b = new Button(this);
         b.setText(AppSettings.text(this, text));
-        b.setAllCaps(false);
+        ThemeHelper.styleButton(this, b);
         return b;
     }
 
