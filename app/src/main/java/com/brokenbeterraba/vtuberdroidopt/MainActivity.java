@@ -165,7 +165,7 @@ public final class MainActivity extends Activity {
 
         micSwitch = new Switch(this);
         micSwitch.setText("Microfone (lip sync por volume)");
-        micSwitch.setTextColor(Color.BLACK);
+        micSwitch.setTextColor(ThemeHelper.primaryText(this));
         micSwitch.setChecked(AppSettings.bool(this, AppSettings.MIC_ENABLED, false));
         micSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (checked && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -209,7 +209,7 @@ public final class MainActivity extends Activity {
         TextView touchNote = new TextView(this);
         touchNote.setText("A captura é opcional. Depois de iniciada, continua mesmo se você sair da tela de depuração; para encerrar, use Parar captura ADB.");
         touchNote.setTextSize(12);
-        touchNote.setTextColor(Color.DKGRAY);
+        touchNote.setTextColor(ThemeHelper.secondaryText(this));
         root.addView(touchNote);
 
         TextView scaleLabel = new TextView(this);
@@ -271,7 +271,7 @@ public final class MainActivity extends Activity {
         TextView modelsTitle = new TextView(this);
         modelsTitle.setText("Modelos Live2D");
         modelsTitle.setTextSize(18);
-        modelsTitle.setTextColor(Color.rgb(38, 31, 46));
+        modelsTitle.setTextColor(ThemeHelper.primaryText(this));
         root.addView(modelsTitle);
 
         modelList = new LinearLayout(this);
