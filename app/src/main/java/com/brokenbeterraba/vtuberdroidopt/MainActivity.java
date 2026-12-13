@@ -300,6 +300,22 @@ public final class MainActivity extends Activity {
             selectModel(modelFile, label);
             return true;
         });
+        menu.getMenu().add("Selecionar expressão facial…").setOnMenuItemClickListener(item -> {
+            showExpressionPicker(modelFile);
+            return true;
+        });
+        menu.getMenu().add("Selecionar animação (motion)…").setOnMenuItemClickListener(item -> {
+            showMotionPicker(modelFile);
+            return true;
+        });
+        menu.getMenu().add("Parar expressões").setOnMenuItemClickListener(item -> {
+            sendModelAnimationCommand(OverlayService.ACTION_STOP_EXPRESSIONS, modelFile, null);
+            return true;
+        });
+        menu.getMenu().add("Parar animações").setOnMenuItemClickListener(item -> {
+            sendModelAnimationCommand(OverlayService.ACTION_STOP_MOTIONS, modelFile, null);
+            return true;
+        });
         menu.getMenu().add("Ver JSON, expressões, motions e physics").setOnMenuItemClickListener(item -> {
             showModelComponents(modelFile);
             return true;
@@ -317,6 +333,107 @@ public final class MainActivity extends Activity {
             return true;
         });
         menu.show();
+    }
+
+    private JSONObject readModelReferences(File modelFile) throws Exception {
+        StringBuilder source = new StringBuilder();
+        try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(modelFile))) {
+            String line;
+            while ((line = reader.readLine()) != null) source.append(line);
+        }
+        JSONObject root = new JSONObject(source.toString());
+        JSONObject refs = root.optJSONObject("FileReferences");
+        if (refs == null) throw new IllegalArgumentException("FileReferences não existe neste JSON.");
+        return refs;
+    }
+
+    private void showExpressionPicker(File modelFile) {
+        try {
+            JSONArray entries = readModelReferences(modelFile).optJSONArray("Expressions");
+            if (entries == null || entries.length() == 0) {
+                Toast.makeText(this, "Este modelo não declara expressões no model3.json.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+            java.util.ArrayList<String> paths = new java.util.ArrayList<>();
+            for (int i = 0; i < entries.length(); i++) {
+                JSONObject entry = entries.optJSONObject(i);
+                if (entry == null) continue;
+                String file = entry.optString("File", "").trim();
+                if (file.isEmpty()) continue;
+                labels.add(entry.optString("Name", "Expressão " + (i + 1)));
+                paths.add(new File(modelFile.getParentFile(), file).getAbsolutePath());
+            }
+            if (paths.isEmpty()) {
+                Toast.makeText(this, "Nenhuma expressão válida foi declarada pelo modelo.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            labels.add("Parar / voltar ao padrão");
+            new AlertDialog.Builder(this).setTitle("Expressões do modelo")
+                    .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                        if (which == paths.size()) {
+                            sendModelAnimationCommand(OverlayService.ACTION_STOP_EXPRESSIONS, modelFile, null);
+                        } else {
+                            sendModelAnimationCommand(OverlayService.ACTION_EXPRESSION, modelFile, paths.get(which));
+                        }
+                    }).setNegativeButton("Cancelar", null).show();
+        } catch (Exception error) {
+            new AlertDialog.Builder(this).setTitle("Falha ao ler expressões")
+                    .setMessage(error.getMessage()).setPositiveButton("OK", null).show();
+        }
+    }
+
+    private void showMotionPicker(File modelFile) {
+        try {
+            JSONObject motions = readModelReferences(modelFile).optJSONObject("Motions");
+            if (motions == null || motions.length() == 0) {
+                Toast.makeText(this, "Este modelo não declara motions no model3.json.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+            java.util.ArrayList<String> paths = new java.util.ArrayList<>();
+            java.util.Iterator<String> groups = motions.keys();
+            while (groups.hasNext()) {
+                String group = groups.next();
+                JSONArray entries = motions.optJSONArray(group);
+                if (entries == null) continue;
+                for (int i = 0; i < entries.length(); i++) {
+                    JSONObject entry = entries.optJSONObject(i);
+                    if (entry == null) continue;
+                    String file = entry.optString("File", "").trim();
+                    if (file.isEmpty()) continue;
+                    labels.add(group + " — " + (i + 1) + " (" + new File(file).getName() + ")");
+                    paths.add(new File(modelFile.getParentFile(), file).getAbsolutePath());
+                }
+            }
+            if (paths.isEmpty()) {
+                Toast.makeText(this, "Nenhuma motion válida foi declarada pelo modelo.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            labels.add("Parar animação");
+            new AlertDialog.Builder(this).setTitle("Animações do modelo")
+                    .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                        if (which == paths.size()) {
+                            sendModelAnimationCommand(OverlayService.ACTION_STOP_MOTIONS, modelFile, null);
+                        } else {
+                            sendModelAnimationCommand(OverlayService.ACTION_MOTION, modelFile, paths.get(which));
+                        }
+                    }).setNegativeButton("Cancelar", null).show();
+        } catch (Exception error) {
+            new AlertDialog.Builder(this).setTitle("Falha ao ler motions")
+                    .setMessage(error.getMessage()).setPositiveButton("OK", null).show();
+        }
+    }
+
+    private void sendModelAnimationCommand(String action, File modelFile, String assetPath) {
+        if (!modelFile.getAbsolutePath().equals(selectedModelPath)) {
+            Toast.makeText(this, "Selecione este modelo primeiro e inicie sua sobreposição antes de executar animações.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent command = new Intent(this, OverlayService.class);
+        command.setAction(action);
+        if (assetPath != null) command.putExtra(OverlayService.EXTRA_ASSET_PATH, assetPath);
+        startServiceCompat(command);
     }
 
     private void showModelComponents(File modelFile) {
