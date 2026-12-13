@@ -90,3 +90,6 @@ CI success verifies compilation and APK packaging, not runtime behavior on every
 ## Engineering notes
 
 See [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md) for the exact dependencies, memory limits, diagnostic paths and known gaps.
+
+
+See [OpenVT integration notes](docs/OPENVT_INTEGRATION_NOTES.md) for the tracking architecture and compatibility decisions.
