@@ -2005,6 +2005,9 @@ public final class OverlayService extends Service {
         }
 
         if (faceOrientationListener != null) faceOrientationListener.disable();
+        deviceOrientationDegrees = -1;
+        pendingDeviceOrientationDegrees = -1;
+        pendingDeviceOrientationSinceMs = 0L;
         ImageReader reader = imageReader;
         imageReader = null;
         if (reader != null) {
