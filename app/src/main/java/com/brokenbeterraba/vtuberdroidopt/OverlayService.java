@@ -14,7 +14,6 @@ import android.content.res.Configuration;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
-import android.graphics.Matrix;
 import android.graphics.PixelFormat;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -44,6 +43,7 @@ import com.google.mediapipe.tasks.components.containers.Category;
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
 import com.google.mediapipe.tasks.core.BaseOptions;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult;
 import android.view.Gravity;
@@ -60,7 +60,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -87,6 +89,7 @@ public final class OverlayService extends Service {
     static final String ACTION_MOTION = "vtuberdroid.MOTION";
     static final String ACTION_STOP_EXPRESSIONS = "vtuberdroid.STOP_EXPRESSIONS";
     static final String ACTION_STOP_MOTIONS = "vtuberdroid.STOP_MOTIONS";
+    static final String ACTION_VARIANT = "vtuberdroid.VARIANT";
     static final String EXTRA_ASSET_PATH = "asset_path";
     static final String EXTRA_MODEL = "model_path";
     static final String EXTRA_SCALE = "scale";
@@ -162,6 +165,7 @@ public final class OverlayService extends Service {
     private native void nativePlayMotion(String path);
     private native void nativeStopExpressions();
     private native void nativeStopMotions();
+    private native void nativeSetVariant(String path, boolean enabled);
     private native void nativeSetFaceTracking(boolean enabled, float yaw, float pitch, float roll,
                                               float leftEyeOpen, float rightEyeOpen,
                                               float gazeX, float gazeY, float mouthOpen,
@@ -651,6 +655,16 @@ public final class OverlayService extends Service {
             } else {
                 VtuberLog.w("ModelAnimation", "Expression request ignored: overlay renderer is not running");
             }
+        } else if (ACTION_VARIANT.equals(action)) {
+            String path = intent.getStringExtra(EXTRA_ASSET_PATH);
+            boolean enabled = intent.getBooleanExtra(EXTRA_ENABLED, false);
+            if (nativeLoaded && path != null && isAssetInsideActiveModel(path)) {
+                persistVariantState(path, enabled);
+                nativeSetVariant(path, enabled);
+                VtuberLog.i("ModelVariant", (enabled ? "Enabled: " : "Disabled: ") + path);
+            } else {
+                VtuberLog.w("ModelVariant", "Variant request ignored: engine or model asset unavailable");
+            }
         } else if (ACTION_MOTION.equals(action)) {
             String path = intent.getStringExtra(EXTRA_ASSET_PATH);
             if (nativeLoaded && path != null && isAssetInsideActiveModel(path)) {
@@ -774,6 +788,7 @@ public final class OverlayService extends Service {
         if (touchThrough) viewFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
 
         boolean initialLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        lastLandscape = initialLandscape;
         windowParams = new WindowManager.LayoutParams(
                 Math.max(dp(120), (int) (dp(initialLandscape ? 260 : 220) * scale)),
                 Math.max(dp(140), (int) (dp(initialLandscape ? 220 : 260) * scale)),
@@ -781,8 +796,21 @@ public final class OverlayService extends Service {
         windowParams.gravity = Gravity.TOP | Gravity.START;
         android.content.SharedPreferences placement = getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE);
         scale = placement.getFloat("scale", scale);
-        windowParams.x = placement.getInt("x", dp(24));
-        windowParams.y = placement.getInt("y", dp(120));
+        portraitX = placement.getInt("portrait_x", -1);
+        portraitY = placement.getInt("portrait_y", -1);
+        portraitPositionSaved = placement.getBoolean("portrait_saved", portraitX != -1 || portraitY != -1);
+        landscapeX = placement.getInt("landscape_x", -1);
+        landscapeY = placement.getInt("landscape_y", -1);
+        landscapePositionSaved = placement.getBoolean("landscape_saved", landscapeX != -1 || landscapeY != -1);
+        boolean activePositionSaved = initialLandscape ? landscapePositionSaved : portraitPositionSaved;
+        if (activePositionSaved) {
+            windowParams.x = initialLandscape ? landscapeX : portraitX;
+            windowParams.y = initialLandscape ? landscapeY : portraitY;
+        } else {
+            // Migrate the previous single-position preference on first run after upgrade.
+            windowParams.x = placement.getInt("x", dp(24));
+            windowParams.y = placement.getInt("y", dp(120));
+        }
         updateOverlaySize();
 
         try {
@@ -797,6 +825,33 @@ public final class OverlayService extends Service {
             surfaceView = null;
             surfaceCallback = null;
             windowParams = null;
+        }
+    }
+
+    private String selectedModelPreferenceKey() {
+        if (selectedModelPath == null) return "";
+        try { return new java.io.File(selectedModelPath).getCanonicalPath(); }
+        catch (java.io.IOException ignored) { return new java.io.File(selectedModelPath).getAbsolutePath(); }
+    }
+
+    private void persistVariantState(String path, boolean enabled) {
+        String key = selectedModelPreferenceKey();
+        if (key.isEmpty()) return;
+        android.content.SharedPreferences preferences =
+                getSharedPreferences("vtuberdroid_variants", MODE_PRIVATE);
+        Set<String> selected = new HashSet<>(preferences.getStringSet(key, Collections.emptySet()));
+        if (enabled) selected.add(path); else selected.remove(path);
+        preferences.edit().putStringSet(key, selected).apply();
+    }
+
+    private void restoreSavedModelVariants() {
+        String key = selectedModelPreferenceKey();
+        if (key.isEmpty()) return;
+        Set<String> selected = new HashSet<>(getSharedPreferences("vtuberdroid_variants", MODE_PRIVATE)
+                .getStringSet(key, Collections.emptySet()));
+        for (String path : selected) {
+            if (isAssetInsideActiveModel(path)) nativeSetVariant(path, true);
+            else VtuberLog.w("ModelVariant", "Saved variant skipped because it is outside the selected model: " + path);
         }
     }
 
@@ -827,6 +882,7 @@ public final class OverlayService extends Service {
             appliedTextureSide = AppSettings.textureSide(this);
             appliedTextureBudgetMb = AppSettings.textureBudget(this);
             nativeSetTextureConfig(appliedTextureSide, appliedTextureBudgetMb, AppSettings.renderFps(this), AppSettings.physicsFps(this));
+            restoreSavedModelVariants();
         }
         renderThread = new Thread(() -> {
             VtuberLog.i("Renderer", "Starting OpenGL ES renderer for " + modelPath
@@ -898,11 +954,25 @@ public final class OverlayService extends Service {
 
     private void saveOverlayPlacement() {
         if (windowParams == null) return;
-        getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE).edit()
-                .putInt("x", windowParams.x)
-                .putInt("y", windowParams.y)
-                .putFloat("scale", scale)
-                .apply();
+        android.content.SharedPreferences.Editor editor =
+                getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE).edit()
+                        .putInt("x", windowParams.x)
+                        .putInt("y", windowParams.y)
+                        .putFloat("scale", scale);
+        if (lastLandscape) {
+            landscapeX = windowParams.x;
+            landscapeY = windowParams.y;
+            landscapePositionSaved = true;
+            editor.putInt("landscape_x", landscapeX).putInt("landscape_y", landscapeY)
+                    .putBoolean("landscape_saved", true);
+        } else {
+            portraitX = windowParams.x;
+            portraitY = windowParams.y;
+            portraitPositionSaved = true;
+            editor.putInt("portrait_x", portraitX).putInt("portrait_y", portraitY)
+                    .putBoolean("portrait_saved", true);
+        }
+        editor.apply();
     }
 
     private void updateTouchFlags() {
@@ -930,7 +1000,9 @@ public final class OverlayService extends Service {
     }
 
     private void applyOrientationLayout(boolean landscape) {
-        if (surfaceView == null || windowParams == null || !overlayAdded) return;
+        if (surfaceView == null || windowParams == null || !overlayAdded || landscape == lastLandscape) return;
+        // Persist the outgoing orientation before switching to its counterpart.
+        saveOverlayPlacement();
         if (lastLandscape) {
             landscapeX = windowParams.x;
             landscapeY = windowParams.y;
@@ -949,6 +1021,9 @@ public final class OverlayService extends Service {
         } else if (!landscape && portraitPositionSaved) {
             windowParams.x = portraitX;
             windowParams.y = portraitY;
+        } else {
+            windowParams.x = dp(24);
+            windowParams.y = dp(landscape ? 24 : 120);
         }
         android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
         windowManager.getDefaultDisplay().getRealMetrics(metrics);
@@ -1191,6 +1266,7 @@ public final class OverlayService extends Service {
                     android.graphics.ImageFormat.YUV_420_888, 2);
             imageReader = reader;
             final AtomicBoolean faceFrameInFlight = new AtomicBoolean(false);
+            final CameraFrameBuffer frameBuffer = new CameraFrameBuffer();
             FaceLandmarker.FaceLandmarkerOptions faceOptions =
                     FaceLandmarker.FaceLandmarkerOptions.builder()
                             .setBaseOptions(BaseOptions.builder()
@@ -1262,7 +1338,7 @@ public final class OverlayService extends Service {
                     }
                     // Keep the camera stream at the user's selected resolution/FPS,
                     // but feed MediaPipe a bounded 4:3 frame to reduce per-frame CPU cost.
-                    bitmap = yuv420ToBitmap(image, 480, 360);
+                    bitmap = yuv420ToBitmap(image, 480, 360, frameBuffer);
                     image.close();
                     image = null;
                     if (bitmap == null) {
@@ -1270,18 +1346,9 @@ public final class OverlayService extends Service {
                         return;
                     }
                     final int frameRotation = getCameraRotationDegrees(characteristics);
-                    if (frameRotation != 0) {
-                        Bitmap rotated = rotateBitmap(bitmap, frameRotation);
-                        if (rotated != bitmap) {
-                            bitmap.recycle();
-                            bitmap = rotated;
-                        }
-                    }
-
                     final Bitmap frameBitmap = bitmap;
                     bitmap = null;
                     if (!isCameraGenerationCurrent(token, ownerThread, reader)) {
-                        if (!frameBitmap.isRecycled()) frameBitmap.recycle();
                         faceFrameInFlight.set(false);
                         return;
                     }
@@ -1312,13 +1379,16 @@ public final class OverlayService extends Service {
                             FaceLandmarker detector = faceLandmarker;
                             if (detector == null) return;
                             mpImage = new BitmapImageBuilder(frameBitmap).build();
+                            ImageProcessingOptions processingOptions = ImageProcessingOptions.builder()
+                                    .setRotationDegrees(frameRotation)
+                                    .build();
                             long timestamp = SystemClock.uptimeMillis();
                             if (timestamp <= lastFaceInferenceTimestamp) {
                                 timestamp = lastFaceInferenceTimestamp + 1L;
                             }
                             lastFaceInferenceTimestamp = timestamp;
                             long inferenceStarted = SystemClock.elapsedRealtime();
-                            FaceLandmarkerResult result = detector.detectForVideo(mpImage, timestamp);
+                            FaceLandmarkerResult result = detector.detectForVideo(mpImage, processingOptions, timestamp);
                             lastInferenceCompletedTimestamp = SystemClock.elapsedRealtime();
                             lastInferenceDurationMs = lastInferenceCompletedTimestamp - inferenceStarted;
                             inferenceFrameCount.incrementAndGet();
@@ -1329,18 +1399,16 @@ public final class OverlayService extends Service {
                             if (mpImage != null) {
                                 try { mpImage.close(); } catch (Throwable ignored) { }
                             }
-                            if (!frameBitmap.isRecycled()) frameBitmap.recycle();
                             if (cameraGeneration == token) faceFrameInFlight.set(false);
                         }
                     });
                     if (!posted) {
-                        if (!frameBitmap.isRecycled()) frameBitmap.recycle();
                         faceFrameInFlight.set(false);
                         VtuberLog.w("FaceTrack", "Inference worker rejected a camera frame");
                     }
                 } catch (Throwable error) {
                     if (image != null) try { image.close(); } catch (Throwable ignored) { }
-                    if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+                    // frameBuffer owns reusable bitmap storage; do not recycle per frame.
                     faceFrameInFlight.set(false);
                     VtuberLog.e("FaceTrack", "Could not copy/queue camera frame", error);
                 }
@@ -1484,39 +1552,31 @@ public final class OverlayService extends Service {
     }
 
     private int getCameraRotationDegrees(CameraCharacteristics characteristics) {
-        int rotation = deviceOrientationDegrees;
-        boolean fromOrientationSensor = rotation >= 0;
-        if (!fromOrientationSensor) {
-            try {
-                int display = windowManager.getDefaultDisplay().getRotation();
-                switch (display) {
-                    case Surface.ROTATION_90: rotation = 90; break;
-                    case Surface.ROTATION_180: rotation = 180; break;
-                    case Surface.ROTATION_270: rotation = 270; break;
-                    default: rotation = 0;
-                }
-            } catch (Throwable ignored) { rotation = 0; }
-        }
+        // The face image must follow the display's actual rotation, not merely
+        // the phone's physical attitude. These can differ when auto-rotate is
+        // locked or the user rotates only the app/display.
+        int rotation = 0;
+        try {
+            int display = windowManager.getDefaultDisplay().getRotation();
+            switch (display) {
+                case Surface.ROTATION_90: rotation = 90; break;
+                case Surface.ROTATION_180: rotation = 180; break;
+                case Surface.ROTATION_270: rotation = 270; break;
+                default: rotation = 0;
+            }
+        } catch (Throwable ignored) { }
         Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
         boolean front = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
-        // OrientationEventListener reports clockwise degrees; Display#getRotation
-        // reports counterclockwise degrees. The two sources therefore use opposite
-        // signs in Camera2's sensor-to-device rotation formula.
-        int result;
-        if (fromOrientationSensor) {
-            result = front
-                    ? (cameraSensorOrientation + rotation) % 360
-                    : (cameraSensorOrientation - rotation + 360) % 360;
-        } else {
-            result = front
-                    ? (cameraSensorOrientation - rotation + 360) % 360
-                    : (cameraSensorOrientation + rotation) % 360;
-        }
+        // Camera2's sensor-to-display transform: front uses sensor - display,
+        // rear uses sensor + display. Rotation is applied by MediaPipe below.
+        int result = front
+                ? (cameraSensorOrientation - rotation + 360) % 360
+                : (cameraSensorOrientation + rotation) % 360;
         if (result != lastCameraRotation) {
             VtuberLog.i("CameraOrientation", "Input rotation=" + result
                     + " sensor=" + cameraSensorOrientation
                     + " device=" + rotation
-                    + " source=" + (fromOrientationSensor ? "physical-sensor" : "display-fallback")
+                    + " source=display-rotation (physical-sensor=" + deviceOrientationDegrees + ")"
                     + " facing=" + (front ? "front" : "back"));
             lastCameraRotation = result;
         }
@@ -1759,7 +1819,23 @@ public final class OverlayService extends Service {
         return value == null || !Float.isFinite(value) ? 0.0f : clamp(value, 0.0f, 1.0f);
     }
 
-    private Bitmap yuv420ToBitmap(Image image, int maxWidth, int maxHeight) {
+    private static final class CameraFrameBuffer {
+        int width;
+        int height;
+        int[] pixels;
+        Bitmap bitmap;
+
+        void ensureSize(int nextWidth, int nextHeight) {
+            if (bitmap != null && width == nextWidth && height == nextHeight) return;
+            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+            width = nextWidth;
+            height = nextHeight;
+            pixels = new int[Math.multiplyExact(nextWidth, nextHeight)];
+            bitmap = Bitmap.createBitmap(nextWidth, nextHeight, Bitmap.Config.ARGB_8888);
+        }
+    }
+
+    private Bitmap yuv420ToBitmap(Image image, int maxWidth, int maxHeight, CameraFrameBuffer reusable) {
         int sourceWidth = image.getWidth();
         int sourceHeight = image.getHeight();
         Image.Plane[] planes = image.getPlanes();
@@ -1779,7 +1855,8 @@ public final class OverlayService extends Service {
         int uvPixelStride = planes[1].getPixelStride();
         int vStride = planes[2].getRowStride();
         int vPixelStride = planes[2].getPixelStride();
-        int[] pixels = new int[width * height];
+        reusable.ensureSize(width, height);
+        int[] pixels = reusable.pixels;
 
         // Sample the YUV planes directly at inference resolution. This avoids
         // allocating a full 4K ARGB bitmap just to downscale it immediately.
@@ -1804,19 +1881,12 @@ public final class OverlayService extends Service {
                 pixels[row * width + col] = 0xff000000 | (red << 16) | (green << 8) | blue;
             }
         }
-        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
+        reusable.bitmap.setPixels(pixels, 0, width, 0, 0, width, height);
+        return reusable.bitmap;
     }
 
     private int clamp255(int value) {
         return Math.max(0, Math.min(255, value));
-    }
-
-    private Bitmap rotateBitmap(Bitmap source, int degrees) {
-        if (degrees % 360 == 0) return source;
-        Matrix transform = new Matrix();
-        transform.postRotate(degrees);
-        return Bitmap.createBitmap(source, 0, 0, source.getWidth(),
-                source.getHeight(), transform, false);
     }
 
     private float clamp(float value, float min, float max) {
