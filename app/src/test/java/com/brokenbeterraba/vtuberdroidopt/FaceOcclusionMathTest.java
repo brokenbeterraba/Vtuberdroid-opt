@@ -20,6 +20,20 @@ public final class FaceOcclusionMathTest {
         assertEquals(0.15f, corrected, 0.0001f);
     }
 
+    @Test public void bilateralCorrectionUsesOriginalPairForBothEyes() {
+        float[] corrected = FaceOcclusionMath.correctBilateralEyeOpenness(
+                0.05f, 0.95f, 0.30f, 0.95f);
+        assertEquals(0.75f, corrected[0], 0.0001f);
+        assertEquals(0.95f, corrected[1], 0.0001f);
+    }
+
+    @Test public void bilateralCorrectionPreservesIndependentWinksWhenBothVisible() {
+        float[] corrected = FaceOcclusionMath.correctBilateralEyeOpenness(
+                0.05f, 0.95f, 0.95f, 0.95f);
+        assertEquals(0.05f, corrected[0], 0.0001f);
+        assertEquals(0.95f, corrected[1], 0.0001f);
+    }
+
     @Test public void gazeFollowsTheMoreVisibleEye() {
         float gaze = FaceOcclusionMath.visibilityWeightedAverage(-0.8f, 0.6f, 0.1f, 0.9f);
         assertEquals(0.46f, gaze, 0.0001f);
