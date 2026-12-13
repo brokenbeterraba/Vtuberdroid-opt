@@ -40,3 +40,16 @@ The app unit tests cover:
 When the Face Landmarker model exposes per-landmark visibility, FaceTrack averages visibility across the six eye-contour points on each side. If one eye is judged occluded while the other remains visible, the app partially borrows the visible eye's openness and gaze estimate. When both eyes are visible, independent winks are preserved. If the model does not emit visibility values, the feature is inert and the existing two-eye path is retained.
 
 This is a conservative fallback, not a guarantee that a fully covered eye can be reconstructed. The MediaPipe Face Landmarker output may omit landmark visibility depending on the model bundle. Device tests should include side-swept bangs, straight fringe over one eye, glasses, hand-over-eye, and head turns in both directions. The diagnostic line reports eyeVisibility=(left,right); -1 means the model did not provide visibility.
+
+
+## Partial facial occlusion and expression stability
+
+The current tracker uses the official single-face MediaPipe Face Landmarker model with 478 landmarks, blendshape scores and the facial transformation matrix. It is not a hair/occlusion segmentation model and cannot guarantee correct recovery of a fully hidden eye or eyebrow. TikTok/Snapchat-grade behavior would require additional training data/model work; this implementation instead makes the existing signals fail more gracefully.
+
+The 0.16 expression safeguards:
+- Prefer a relaxed-face window for neutral blendshape calibration. Brow signals are deliberately excluded from the neutral-frame gate because bangs can make them unreliable.
+- If the user never presents a relaxed frame, a bounded five-second fallback prevents expression tracking from remaining disabled indefinitely.
+- Eye-aspect geometry is only a soft correction to blink blendshapes. It can no longer erase a blink entirely when eye landmarks are confidently but incorrectly inferred through hair/glasses.
+- Left/right brow values borrow a small amount from the opposite side to damp isolated one-sided inference spikes while retaining asymmetric expression.
+
+These safeguards reduce instability; they do not make an occluded iris or eyebrow observable. The required real-device test set should include straight bangs, side-swept bangs, one eye covered, glasses, low light, face turning, and brief face loss/reacquisition. Validate both front and rear camera orientation separately.
