@@ -322,6 +322,11 @@ public final class MainActivity extends Activity {
             showExpressionPicker(modelFile);
             return true;
         });
+        menu.getMenu().add("Cabelos / roupas / acessórios…").setOnMenuItemClickListener(item -> {
+            selectModel(modelFile, label);
+            showExpressionPicker(modelFile);
+            return true;
+        });
         menu.getMenu().add("Selecionar animação (motion)…").setOnMenuItemClickListener(item -> {
             selectModel(modelFile, label);
             showMotionPicker(modelFile);
@@ -368,37 +373,96 @@ public final class MainActivity extends Activity {
 
     private void showExpressionPicker(File modelFile) {
         try {
-            JSONArray entries = readModelReferences(modelFile).optJSONArray("Expressions");
-            if (entries == null || entries.length() == 0) {
-                Toast.makeText(this, "Este modelo não declara expressões no model3.json.", Toast.LENGTH_LONG).show();
+            ArrayList<File> expressionFiles = new ArrayList<>();
+            java.util.HashSet<String> seen = new java.util.HashSet<>();
+            JSONArray declared = readModelReferences(modelFile).optJSONArray("Expressions");
+            if (declared != null) {
+                for (int i = 0; i < declared.length(); i++) {
+                    JSONObject entry = declared.optJSONObject(i);
+                    if (entry == null) continue;
+                    String relative = entry.optString("File", "").trim();
+                    if (relative.isEmpty()) continue;
+                    addExpressionFile(new File(modelFile.getParentFile(), relative), expressionFiles, seen);
+                }
+            }
+            // Also discover standalone Live2D expression assets used as hair,
+            // clothing, ears and accessory toggles, even when model3.json omits them.
+            scanExpressionFiles(modelFile.getParentFile(), expressionFiles, seen, 0);
+            if (expressionFiles.isEmpty()) {
+                Toast.makeText(this, "Nenhum arquivo .exp3.json foi encontrado neste modelo.", Toast.LENGTH_LONG).show();
                 return;
             }
-            java.util.ArrayList<String> labels = new java.util.ArrayList<>();
-            java.util.ArrayList<String> paths = new java.util.ArrayList<>();
-            for (int i = 0; i < entries.length(); i++) {
-                JSONObject entry = entries.optJSONObject(i);
-                if (entry == null) continue;
-                String file = entry.optString("File", "").trim();
-                if (file.isEmpty()) continue;
-                labels.add(entry.optString("Name", "Expressão " + (i + 1)));
-                paths.add(new File(modelFile.getParentFile(), file).getAbsolutePath());
+
+            ScrollView scroll = new ScrollView(this);
+            LinearLayout choices = new LinearLayout(this);
+            choices.setOrientation(LinearLayout.VERTICAL);
+            choices.setPadding(dp(8), dp(4), dp(8), dp(4));
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                    .setTitle("Opções do modelo — expressões / variantes")
+                    .setView(scroll)
+                    .setNegativeButton("Fechar", null)
+                    .create();
+            scroll.addView(choices);
+            for (File expression : expressionFiles) {
+                String parent = relativePath(modelFile.getParentFile(), expression.getParentFile());
+                String display = (parent.isEmpty() ? "" : parent + " / ") + expression.getName();
+                Button choice = button(display);
+                choice.setSingleLine(true);
+                choice.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+                choice.setMarqueeRepeatLimit(-1);
+                choice.setSelected(true);
+                choice.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                choice.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    sendModelAnimationCommand(OverlayService.ACTION_EXPRESSION, modelFile,
+                            expression.getAbsolutePath());
+                });
+                choices.addView(choice, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             }
-            if (paths.isEmpty()) {
-                Toast.makeText(this, "Nenhuma expressão válida foi declarada pelo modelo.", Toast.LENGTH_LONG).show();
-                return;
-            }
-            labels.add("Parar / voltar ao padrão");
-            new AlertDialog.Builder(this).setTitle("Expressões do modelo")
-                    .setItems(labels.toArray(new String[0]), (dialog, which) -> {
-                        if (which == paths.size()) {
-                            sendModelAnimationCommand(OverlayService.ACTION_STOP_EXPRESSIONS, modelFile, null);
-                        } else {
-                            sendModelAnimationCommand(OverlayService.ACTION_EXPRESSION, modelFile, paths.get(which));
-                        }
-                    }).setNegativeButton("Cancelar", null).show();
+            Button stop = button("Parar expressões / voltar ao padrão");
+            stop.setOnClickListener(v -> {
+                dialog.dismiss();
+                sendModelAnimationCommand(OverlayService.ACTION_STOP_EXPRESSIONS, modelFile, null);
+            });
+            choices.addView(stop);
+            dialog.show();
         } catch (Exception error) {
-            new AlertDialog.Builder(this).setTitle("Falha ao ler expressões")
+            new AlertDialog.Builder(this).setTitle("Falha ao ler opções do modelo")
                     .setMessage(error.getMessage()).setPositiveButton("OK", null).show();
+        }
+    }
+
+    private void addExpressionFile(File file, List<File> out, java.util.Set<String> seen) {
+        if (file == null || !file.isFile()
+                || !file.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".exp3.json")) return;
+        try {
+            String canonical = file.getCanonicalPath();
+            if (seen.add(canonical) && out.size() < 200) out.add(file);
+        } catch (java.io.IOException ignored) { }
+    }
+
+    private void scanExpressionFiles(File directory, List<File> out,
+                                     java.util.Set<String> seen, int depth) {
+        if (directory == null || depth > MAX_SCAN_DEPTH || out.size() >= 200
+                || !directory.isDirectory() || directory.isHidden()) return;
+        File[] children = directory.listFiles();
+        if (children == null) return;
+        java.util.Arrays.sort(children, Comparator.comparing(File::getName,
+                String.CASE_INSENSITIVE_ORDER));
+        for (File child : children) {
+            if (out.size() >= 200) return;
+            if (child.isFile()) {
+                addExpressionFile(child, out, seen);
+            } else if (child.isDirectory() && !child.isHidden()) {
+                String name = child.getName().toLowerCase(java.util.Locale.ROOT);
+                if (name.equals("textures") || name.equals("texture")
+                        || name.equals("motions") || name.equals("motion")
+                        || name.equals("physics") || name.equals("pose")
+                        || name.equals("sounds") || name.equals("cache")
+                        || name.equals("thumbnails")) continue;
+                scanExpressionFiles(child, out, seen, depth + 1);
+            }
         }
     }
 
