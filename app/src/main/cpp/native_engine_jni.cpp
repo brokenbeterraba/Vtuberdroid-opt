@@ -9,6 +9,10 @@ void vtuber_engine_run(ANativeWindow* window, const char* model_path,
 void vtuber_engine_stop();
 void vtuber_engine_resize(std::uint32_t width, std::uint32_t height);
 void vtuber_engine_set_lip_sync(float level);
+void vtuber_engine_play_expression(const char* path);
+void vtuber_engine_play_motion(const char* path);
+void vtuber_engine_stop_expressions();
+void vtuber_engine_stop_motions();
 void vtuber_engine_set_face_tracking(bool enabled, float yaw, float pitch, float roll,
                                      float left_eye_open, float right_eye_open,
                                      float gaze_x, float gaze_y, float mouth_open,
@@ -71,6 +75,38 @@ Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeResize(
     vtuber_engine_resize(
         static_cast<std::uint32_t>(width > 0 ? width : 1),
         static_cast<std::uint32_t>(height > 0 ? height : 1));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativePlayExpression(
+    JNIEnv* env, jobject /* thiz */, jstring path) {
+    if (path == nullptr) return;
+    const char* value = env->GetStringUTFChars(path, nullptr);
+    if (value == nullptr || env->ExceptionCheck()) return;
+    vtuber_engine_play_expression(value);
+    env->ReleaseStringUTFChars(path, value);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativePlayMotion(
+    JNIEnv* env, jobject /* thiz */, jstring path) {
+    if (path == nullptr) return;
+    const char* value = env->GetStringUTFChars(path, nullptr);
+    if (value == nullptr || env->ExceptionCheck()) return;
+    vtuber_engine_play_motion(value);
+    env->ReleaseStringUTFChars(path, value);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeStopExpressions(
+    JNIEnv* /* env */, jobject /* thiz */) {
+    vtuber_engine_stop_expressions();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeStopMotions(
+    JNIEnv* /* env */, jobject /* thiz */) {
+    vtuber_engine_stop_motions();
 }
 
 extern "C" JNIEXPORT void JNICALL
