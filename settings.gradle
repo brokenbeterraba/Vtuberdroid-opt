@@ -1,8 +1,8 @@
 pluginManagement {
     repositories {
         google()
-        // Secondary Maven Central endpoint in case repo.maven.apache.org is unavailable.
-        maven { url = uri("https://repo1.maven.org/maven2/") }
+        // Google Cloud Storage mirror of Maven Central avoids shared public CDN rate limits.
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -12,8 +12,8 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
-        // Keep the alternate endpoint available for transitive and app dependencies.
-        maven { url = uri("https://repo1.maven.org/maven2/") }
+        // Prefer the GCS mirror for transitive Android and MediaPipe dependencies.
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
         mavenCentral()
     }
 }
