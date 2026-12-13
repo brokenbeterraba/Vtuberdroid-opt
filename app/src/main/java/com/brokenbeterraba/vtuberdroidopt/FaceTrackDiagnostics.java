@@ -10,7 +10,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Foreground-only development preview. Frames are never saved or broadcast. */
+/** Private foreground-only preview; frames are never saved or broadcast. */
 public final class FaceTrackDiagnostics {
     private static final Object LOCK = new Object();
     private static boolean enabled;
@@ -21,6 +21,7 @@ public final class FaceTrackDiagnostics {
     private static String state = "Aguardando câmera";
     private static float yaw, pitch, roll;
     private static long frameAtMs, resultAtMs;
+
     private FaceTrackDiagnostics() { }
 
     public static void setEnabled(boolean value) {
@@ -28,11 +29,16 @@ public final class FaceTrackDiagnostics {
             enabled = value;
             if (!value) {
                 if (frame != null && !frame.isRecycled()) frame.recycle();
-                frame = null; points = null; blendshapes.clear();
+                frame = null;
+                points = null;
+                blendshapes.clear();
                 state = "Diagnóstico pausado";
-            } else state = "Aguardando quadro da câmera";
+            } else {
+                state = "Aguardando quadro da câmera";
+            }
         }
     }
+
     public static void publishFrame(Bitmap source, int inputRotation) {
         if (source == null || source.isRecycled()) return;
         synchronized (LOCK) {
@@ -42,93 +48,159 @@ public final class FaceTrackDiagnostics {
             catch (Throwable ignored) { return; }
             if (frame != null && !frame.isRecycled()) frame.recycle();
             frame = copy;
-            rotation = ((inputRotation % 360) + 360) % 360;
-            sourceWidth = source.getWidth(); sourceHeight = source.getHeight();
+            rotation = normalize(inputRotation);
+            sourceWidth = source.getWidth();
+            sourceHeight = source.getHeight();
             frameAtMs = android.os.SystemClock.elapsedRealtime();
-            state = "Quadro recebido; aguardando resultado do FaceLandmarker";
+            state = "Quadro recebido; aguardando resultado";
         }
     }
+
     public static void publishNoFace(int inputRotation, int width, int height) {
         synchronized (LOCK) {
             if (!enabled) return;
-            rotation = ((inputRotation % 360) + 360) % 360;
-            sourceWidth = width; sourceHeight = height;
-            points = null; blendshapes.clear();
+            rotation = normalize(inputRotation);
+            sourceWidth = width;
+            sourceHeight = height;
+            points = null;
+            blendshapes.clear();
             resultAtMs = android.os.SystemClock.elapsedRealtime();
             state = "INFERÊNCIA CONCLUÍDA — NENHUM ROSTO";
         }
     }
+
     public static void publishFace(List<NormalizedLandmark> landmarks, Map<String, Float> values,
                                    int inputRotation, int width, int height,
                                    float headYaw, float headPitch, float headRoll) {
         synchronized (LOCK) {
             if (!enabled) return;
             if (landmarks == null || landmarks.isEmpty()) {
-                points = null; state = "INFERÊNCIA CONCLUÍDA — NENHUM ROSTO";
+                points = null;
+                state = "INFERÊNCIA CONCLUÍDA — NENHUM ROSTO";
             } else {
                 float[] xy = new float[landmarks.size() * 2];
-                for (int i=0;i<landmarks.size();i++) {
-                    xy[i*2] = landmarks.get(i).x();
-                    xy[i*2+1] = landmarks.get(i).y();
+                for (int i = 0; i < landmarks.size(); i++) {
+                    xy[i * 2] = landmarks.get(i).x();
+                    xy[i * 2 + 1] = landmarks.get(i).y();
                 }
-                points = xy; state = "ROSTO DETECTADO — " + landmarks.size() + " pontos";
+                points = xy;
+                state = "ROSTO DETECTADO — " + landmarks.size() + " pontos";
             }
             blendshapes = values == null ? new HashMap<>() : new HashMap<>(values);
-            rotation = ((inputRotation % 360) + 360) % 360;
-            sourceWidth = width; sourceHeight = height;
-            yaw = headYaw; pitch = headPitch; roll = headRoll;
+            rotation = normalize(inputRotation);
+            sourceWidth = width;
+            sourceHeight = height;
+            yaw = headYaw;
+            pitch = headPitch;
+            roll = headRoll;
             resultAtMs = android.os.SystemClock.elapsedRealtime();
         }
     }
+
     public static void draw(Canvas canvas, int viewWidth, int viewHeight) {
         synchronized (LOCK) {
-            canvas.drawColor(Color.rgb(12,16,24));
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-            p.setTextSize(30); p.setColor(Color.WHITE);
-            canvas.drawText("FaceTrack • entrada real do modelo",24,42,p);
-            p.setTextSize(22); p.setColor(Color.LTGRAY);
-            canvas.drawText("Sem espelhamento • rotação: "+rotation+"° • "+sourceWidth+"×"+sourceHeight,24,76,p);
+            canvas.drawColor(Color.rgb(12, 16, 24));
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+            paint.setColor(Color.WHITE);
+            paint.setTextSize(27);
+            canvas.drawText("FaceTrack • entrada real do modelo", 20, 32, paint);
+            paint.setTextSize(18);
+            paint.setColor(Color.LTGRAY);
+            canvas.drawText("Espelhado • rotação: " + rotation + "° • "
+                    + sourceWidth + "×" + sourceHeight, 20, 58, paint);
+
+            // Reserve a compact responsive footer. The preview always uses
+            // fit-center scaling: full frame, no crop and no aspect distortion.
+            float footerHeight = Math.min(172.0f, Math.max(132.0f, viewHeight * 0.38f));
+            float previewTop = 72.0f;
+            float previewBottom = Math.max(previewTop + 1.0f, viewHeight - footerHeight);
+            float previewWidth = Math.max(1.0f, viewWidth - 32.0f);
+            float previewHeight = Math.max(1.0f, previewBottom - previewTop);
+
             if (frame != null && !frame.isRecycled()) {
-                int rw=(rotation==90||rotation==270)?frame.getHeight():frame.getWidth();
-                int rh=(rotation==90||rotation==270)?frame.getWidth():frame.getHeight();
-                float aw=Math.max(1,viewWidth-32), ah=Math.max(1,viewHeight-340);
-                float scale=Math.min(aw/rw,ah/rh);
-                canvas.save(); canvas.translate(viewWidth*.5f,105+ah*.5f);
-                canvas.rotate(rotation); canvas.scale(scale,scale);
-                float left=-frame.getWidth()*.5f, top=-frame.getHeight()*.5f;
-                canvas.drawBitmap(frame,left,top,null);
-                if(points!=null){
-                    Paint dot=new Paint(Paint.ANTI_ALIAS_FLAG);
-                    for(int i=0;i+1<points.length;i+=2){
-                        int n=i/2;
-                        dot.setColor(isEye(n)?Color.YELLOW:isMouth(n)?Color.MAGENTA:isNose(n)?Color.GREEN:Color.CYAN);
-                        canvas.drawCircle(left+points[i]*frame.getWidth(),top+points[i+1]*frame.getHeight(),
-                                Math.max(1.5f,2.2f/scale),dot);
+                int rotatedWidth = (rotation == 90 || rotation == 270)
+                        ? frame.getHeight() : frame.getWidth();
+                int rotatedHeight = (rotation == 90 || rotation == 270)
+                        ? frame.getWidth() : frame.getHeight();
+                float scale = Math.min(previewWidth / rotatedWidth,
+                        previewHeight / rotatedHeight);
+                float centerY = (previewTop + previewBottom) * 0.5f;
+                float left = -frame.getWidth() * 0.5f;
+                float top = -frame.getHeight() * 0.5f;
+                canvas.save();
+                canvas.translate(viewWidth * 0.5f, centerY);
+                canvas.scale(-1.0f, 1.0f); // selfie mirror in screen coordinates
+                canvas.rotate(rotation);
+                canvas.scale(scale, scale);
+                canvas.drawBitmap(frame, left, top, null);
+                if (points != null) {
+                    Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    for (int i = 0; i + 1 < points.length; i += 2) {
+                        int index = i / 2;
+                        dot.setColor(isEye(index) ? Color.YELLOW
+                                : isMouth(index) ? Color.MAGENTA
+                                : isNose(index) ? Color.GREEN : Color.CYAN);
+                        canvas.drawCircle(left + points[i] * frame.getWidth(),
+                                top + points[i + 1] * frame.getHeight(),
+                                Math.max(1.5f, 2.0f / scale), dot);
                     }
                 }
                 canvas.restore();
             }
-            p.setTextSize(24); p.setColor(points==null?Color.rgb(255,190,80):Color.rgb(110,255,160));
-            canvas.drawText(state,24,viewHeight-245,p);
-            p.setTextSize(20); p.setColor(Color.WHITE);
-            canvas.drawText(String.format(java.util.Locale.US,"Pose (graus): yaw %.1f  pitch %.1f  roll %.1f",yaw,pitch,roll),24,viewHeight-210,p);
-            drawValue(canvas,p,"Piscar olho esquerdo","eyeBlinkLeft",24,viewHeight-174);
-            drawValue(canvas,p,"Piscar olho direito","eyeBlinkRight",24,viewHeight-142);
-            drawValue(canvas,p,"Abertura da mandíbula","jawOpen",24,viewHeight-110);
-            drawValue(canvas,p,"Sorriso esquerdo","mouthSmileLeft",24,viewHeight-78);
-            drawValue(canvas,p,"Sorriso direito","mouthSmileRight",24,viewHeight-46);
-            p.setTextSize(17); p.setColor(Color.LTGRAY);
-            long now=android.os.SystemClock.elapsedRealtime();
-            canvas.drawText("Idade quadro: "+(frameAtMs==0?"—":(now-frameAtMs)+" ms")
-                    +" • resultado: "+(resultAtMs==0?"—":(now-resultAtMs)+" ms"),24,viewHeight-14,p);
+
+            float footerTop = viewHeight - footerHeight;
+            paint.setTextSize(17);
+            paint.setColor(points == null ? Color.rgb(255, 190, 80) : Color.rgb(110, 255, 160));
+            canvas.drawText(state, 20, footerTop + 20, paint);
+            paint.setTextSize(15);
+            paint.setColor(Color.WHITE);
+            canvas.drawText(String.format(java.util.Locale.US,
+                    "Pose yaw %.1f°  pitch %.1f°  roll %.1f°", yaw, pitch, roll),
+                    20, footerTop + 42, paint);
+
+            float column = Math.max(viewWidth * 0.52f, 20.0f);
+            drawValue(canvas, paint, "Olho esquerdo", "eyeBlinkLeft", 20, footerTop + 66);
+            drawValue(canvas, paint, "Olho direito", "eyeBlinkRight", column, footerTop + 66);
+            drawValue(canvas, paint, "Mandíbula", "jawOpen", 20, footerTop + 88);
+            drawValue(canvas, paint, "Sorriso E", "mouthSmileLeft", column, footerTop + 88);
+            drawValue(canvas, paint, "Sorriso D", "mouthSmileRight", 20, footerTop + 110);
+
+            paint.setTextSize(13);
+            paint.setColor(Color.LTGRAY);
+            long now = android.os.SystemClock.elapsedRealtime();
+            canvas.drawText("Quadro " + age(now, frameAtMs) + " • resultado "
+                    + age(now, resultAtMs), 20, viewHeight - 5, paint);
         }
     }
-    private static void drawValue(Canvas c,Paint p,String label,String key,float x,float y){
-        Float v=blendshapes.get(key); p.setColor(Color.LTGRAY); c.drawText(label+":",x,y,p);
-        p.setColor(Color.WHITE); c.drawText(v==null?"—":String.format(java.util.Locale.US,"%.3f",v),x+330,y,p);
+
+    private static void drawValue(Canvas canvas, Paint paint, String label,
+                                  String key, float x, float y) {
+        Float value = blendshapes.get(key);
+        paint.setColor(Color.LTGRAY);
+        canvas.drawText(label + ": " + (value == null ? "—"
+                : String.format(java.util.Locale.US, "%.3f", value)), x, y, paint);
     }
-    private static boolean isEye(int i){return i>=33&&i<=133||i>=362&&i<=398||i>=159&&i<=161||i>=384&&i<=386;}
-    private static boolean isMouth(int i){return i==13||i==14||i==61||i==291||i==78||i==308||i==82||i==312;}
-    private static boolean isNose(int i){return i==1||i==4||i==5||i==6||i==19||i==94;}
+
+    private static String age(long now, long timestamp) {
+        return timestamp == 0 ? "—" : (now - timestamp) + " ms";
+    }
+
+    private static int normalize(int degrees) {
+        return ((degrees % 360) + 360) % 360;
+    }
+
+    private static boolean isEye(int i) {
+        return i >= 33 && i <= 133 || i >= 362 && i <= 398
+                || i >= 159 && i <= 161 || i >= 384 && i <= 386;
+    }
+
+    private static boolean isMouth(int i) {
+        return i == 13 || i == 14 || i == 61 || i == 291
+                || i == 78 || i == 308 || i == 82 || i == 312;
+    }
+
+    private static boolean isNose(int i) {
+        return i == 1 || i == 4 || i == 5 || i == 6 || i == 19 || i == 94;
+    }
 }
