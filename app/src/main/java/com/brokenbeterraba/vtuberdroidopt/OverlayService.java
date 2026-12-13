@@ -865,8 +865,15 @@ public final class OverlayService extends Service {
 
     private void updateTouchFlags() {
         if (surfaceView == null || windowParams == null) return;
-        if (touchThrough) windowParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        else windowParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        if (touchThrough) {
+            windowParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            // Android 12+ blocks touch-through from opaque application overlays.
+            // Stay at the documented maximum obscuring opacity while pass-through is enabled.
+            windowParams.alpha = 0.8f;
+        } else {
+            windowParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            windowParams.alpha = 1.0f;
+        }
         try { windowManager.updateViewLayout(surfaceView, windowParams); }
         catch (RuntimeException ignored) { }
     }
