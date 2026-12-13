@@ -82,12 +82,23 @@ impl MobileAssets {
         }
     }
 
-    fn resize_png(&self, path: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
-        if bytes.len() < 24 || bytes.get(0..8) != Some(b"\x89PNG\r\n\x1a\n") {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid PNG header"));
+    fn reserve_decoded_budget(&self, width: u32, height: u32) -> io::Result<()> {
+        let decoded_bytes = u64::from(width).saturating_mul(u64::from(height)).saturating_mul(4);
+        let mut budget = self.decoded_budget.lock()
+            .map_err(|_| io::Error::other("texture budget lock poisoned"))?;
+        *budget = budget.saturating_add(decoded_bytes);
+        if *budget > self.decoded_budget_limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("model textures exceed {} MiB decoded budget", self.decoded_budget_limit / (1024 * 1024)),
+            ));
         }
-        let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap_or([0; 4]));
-        let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap_or([0; 4]));
+        Ok(())
+    }
+
+    fn resize_png(&self, path: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+        let (width, height) = png_dimensions(&bytes)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid PNG header"))?;
         if width == 0 || height == 0 || width > MAX_SOURCE_TEXTURE_SIDE || height > MAX_SOURCE_TEXTURE_SIDE {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -97,8 +108,37 @@ impl MobileAssets {
 
         let _serial = self.decode_lock.lock()
             .map_err(|_| io::Error::other("texture decode lock poisoned"))?;
-
         let largest = width.max(height);
+
+        // Only resized images are cached. The cache key includes the source bytes,
+        // source path and target size, so replacing a texture or changing quality
+        // automatically produces a different entry.
+        let cache_path = if largest > self.max_texture_side {
+            self.cache_dir.as_ref().map(|directory| {
+                let mut hasher = DefaultHasher::new();
+                path.hash(&mut hasher);
+                self.max_texture_side.hash(&mut hasher);
+                bytes.hash(&mut hasher);
+                directory.join("vtuberdroid-textures-v1")
+                    .join(format!("{:016x}.png", hasher.finish()))
+            })
+        } else {
+            None
+        };
+
+        if let Some(cache_path) = cache_path.as_ref() {
+            if let Ok(cached) = fs::read(cache_path) {
+                if let Some((cached_width, cached_height)) = png_dimensions(&cached) {
+                    if cached_width > 0 && cached_height > 0
+                            && cached_width.max(cached_height) <= self.max_texture_side {
+                        self.reserve_decoded_budget(cached_width, cached_height)?;
+                        info!("[assets] resized texture cache hit: {}", path.display());
+                        return Ok(cached);
+                    }
+                }
+            }
+        }
+
         let output = if largest > self.max_texture_side {
             let image = image::load_from_memory_with_format(&bytes, ImageFormat::Png)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -115,20 +155,24 @@ impl MobileAssets {
             bytes
         };
 
-        let output_image = image::ImageReader::with_format(Cursor::new(&output), ImageFormat::Png)
-            .into_dimensions()
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        let decoded_bytes = u64::from(output_image.0)
-            .saturating_mul(u64::from(output_image.1))
-            .saturating_mul(4);
-        let mut budget = self.decoded_budget.lock()
-            .map_err(|_| io::Error::other("texture budget lock poisoned"))?;
-        *budget = budget.saturating_add(decoded_bytes);
-        if *budget > self.decoded_budget_limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("model textures exceed {} MiB decoded budget", self.decoded_budget_limit / (1024 * 1024)),
-            ));
+        let (output_width, output_height) = png_dimensions(&output)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "resized PNG header is invalid"))?;
+        self.reserve_decoded_budget(output_width, output_height)?;
+
+        if let Some(cache_path) = cache_path {
+            if let Some(parent) = cache_path.parent() {
+                if fs::create_dir_all(parent).is_ok() {
+                    let temporary = cache_path.with_extension(format!("png.tmp-{}", std::process::id()));
+                    if fs::write(&temporary, &output).is_ok() {
+                        if fs::rename(&temporary, &cache_path).is_err() {
+                            let _ = fs::remove_file(&temporary);
+                        } else {
+                            trim_resized_texture_cache(parent);
+                            info!("[assets] wrote resized texture cache: {}", path.display());
+                        }
+                    }
+                }
+            }
         }
 
         Ok(output)
