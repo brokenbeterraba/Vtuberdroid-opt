@@ -80,7 +80,7 @@ public final class AdvancedSettingsActivity extends Activity {
         root.addView(eyeGeometry);
         CheckBox linkBlink = new CheckBox(this);
         linkBlink.setText("Vincular os olhos quando o rosto estiver virado");
-        linkBlink.setTextColor(Color.DKGRAY);
+        linkBlink.setTextColor(ThemeHelper.secondaryText(this));
         linkBlink.setChecked(AppSettings.linkBlinkWhenTurned(this));
         root.addView(linkBlink);
         addSeek(root, "Ângulo para vincular os olhos", AppSettings.BLINK_LINK_ANGLE, 15, 45, 28, "°");
