@@ -37,6 +37,50 @@ public final class FaceExpressionMathTest {
         assertFalse(FaceExpressionMath.isNeutralCalibrationFrame(blend));
     }
 
+
+    @Test public void mouthOpeningUsesLipGapAndIgnoresClosedMouthNoise() {
+        float closed = FaceExpressionMath.mouthOpenFromLandmarks(
+                0.50f, 190f / 360f,
+                0.50f, 192f / 360f,
+                205f / 480f, 196f / 360f,
+                275f / 480f, 196f / 360f,
+                480, 360);
+        float open = FaceExpressionMath.mouthOpenFromLandmarks(
+                0.50f, 190f / 360f,
+                0.50f, 202f / 360f,
+                205f / 480f, 196f / 360f,
+                275f / 480f, 196f / 360f,
+                480, 360);
+        assertEquals(0.0f, closed, 0.0001f);
+        assertTrue(open > 0.0f);
+    }
+
+    @Test public void mouthOpeningIsInvariantToNinetyDegreeFrameRotation() {
+        float portrait = FaceExpressionMath.mouthOpenFromLandmarks(
+                240f / 480f, 190f / 360f,
+                240f / 480f, 202f / 360f,
+                205f / 480f, 196f / 360f,
+                275f / 480f, 196f / 360f,
+                480, 360);
+        // Same four pixel-space points rotated clockwise: (x', y') = (H-y, x).
+        float landscape = FaceExpressionMath.mouthOpenFromLandmarks(
+                170f / 360f, 240f / 480f,
+                158f / 360f, 240f / 480f,
+                164f / 360f, 205f / 480f,
+                164f / 360f, 275f / 480f,
+                360, 480);
+        assertEquals(portrait, landscape, 0.0001f);
+    }
+
+    @Test public void mouthOpeningRejectsInvalidImageDimensionsAndValues() {
+        assertEquals(0.0f, FaceExpressionMath.mouthOpenFromLandmarks(
+                0.5f, 0.5f, 0.5f, 0.8f,
+                0.3f, 0.6f, 0.7f, 0.6f, 0, 480), 0.0001f);
+        assertEquals(0.0f, FaceExpressionMath.mouthOpenFromLandmarks(
+                Float.NaN, 0.5f, 0.5f, 0.8f,
+                0.3f, 0.6f, 0.7f, 0.6f, 480, 360), 0.0001f);
+    }
+
     @Test public void bilateralStabilizationKeepsAsymmetryButDampensOneSidedSpike() {
         float[] result = FaceExpressionMath.stabilizeBilateral(1.0f, 0.0f);
         assertEquals(0.8f, result[0], 0.0001f);
