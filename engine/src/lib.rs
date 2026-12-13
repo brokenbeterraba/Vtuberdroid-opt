@@ -661,6 +661,22 @@ impl Engine {
         // instead of being erased by FaceTrack on every rendered frame.
         animator.expressions.tick(delta);
         animator.expressions.apply(runtime);
+        // Blend the live smile/brow/squint channels with a selected exp3 expression
+        // instead of letting either source completely suppress the other.
+        let expression_active = !animator.expressions.is_empty();
+        for position in 8..14 {
+            if let Some(parameter_index) = self.avatar.face_parameter_indices[position] {
+                let tracked_value = values[position];
+                if face_active && expression_active {
+                    let current = runtime.parameter_value_by_index(parameter_index)
+                        .unwrap_or(tracked_value);
+                    runtime.set_parameter_by_index(
+                        parameter_index, current + (tracked_value - current) * 0.5);
+                } else if face_active {
+                    runtime.set_parameter_by_index(parameter_index, tracked_value);
+                }
+            }
+        }
         // Keep live head pose, gaze, eyelids and mouth opening authoritative after
         // expression blending. This prevents an exp3.json from freezing eye tracking
         // or cancelling microphone lip-sync while still allowing expressions to
