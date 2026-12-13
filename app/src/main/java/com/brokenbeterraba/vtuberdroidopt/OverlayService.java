@@ -1395,6 +1395,10 @@ public final class OverlayService extends Service {
                     lastFaceTimestamp = 0L;
                     lastFaceInferenceTimestamp = 0L;
                     lastFaceDiagnosticsTimestamp = 0L;
+                    // The task is new for every camera session; do not recreate it
+                    // again on the first frame just because the prior session used
+                    // a different rotation.
+                    lastInferenceRotation = -1;
                     lastRecenterTimestamp = System.currentTimeMillis();
                     faceTrackingLost = false;
                     faceLostAtMs = 0L;
