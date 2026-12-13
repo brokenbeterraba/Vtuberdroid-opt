@@ -1595,7 +1595,13 @@ public final class OverlayService extends Service {
         // sensor to be within 30 degrees of the new cardinal orientation.
         int distance = Math.abs(normalized - candidate);
         distance = Math.min(distance, 360 - distance);
-        if (distance > 30) return;
+        if (distance > 30) {
+            if (pendingDeviceOrientationDegrees == candidate) {
+                pendingDeviceOrientationDegrees = -1;
+                pendingDeviceOrientationSinceMs = 0L;
+            }
+            return;
+        }
 
         if (pendingDeviceOrientationDegrees != candidate) {
             pendingDeviceOrientationDegrees = candidate;
