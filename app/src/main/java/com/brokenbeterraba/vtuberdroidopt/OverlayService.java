@@ -1473,7 +1473,7 @@ public final class OverlayService extends Service {
                                         + "and neutral calibration because rotation is per-frame metadata");
                                 lastInferenceRotation = frameRotation;
                             }
-FaceLandmarker detector = faceLandmarker;
+                            FaceLandmarker detector = faceLandmarker;
                             if (detector == null) return;
                             lastInferenceFrameWidth = frameBitmap.getWidth();
                             lastInferenceFrameHeight = frameBitmap.getHeight();
