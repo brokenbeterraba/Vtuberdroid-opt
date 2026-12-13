@@ -62,6 +62,7 @@ static ENGINE_COMMANDS: Mutex<Vec<EngineCommand>> = Mutex::new(Vec::new());
 const MAX_SOURCE_TEXTURE_SIDE: u32 = 4096;
 const MAX_TOTAL_TEXTURE_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_FRAME_DELTA: f32 = 0.1;
+const MAX_PHYSICS_STEPS_PER_RENDER_FRAME: u32 = 6;
 
 struct MobileAssets {
     decode_lock: Mutex<()>,
@@ -694,12 +695,11 @@ impl Engine {
         }
         // Apply model-authored Cubism physics when the model includes physics3.json.
         let physics_step = 1.0 / PHYSICS_FPS.load(Ordering::Relaxed).clamp(10, 60) as f32;
-        self.physics_accumulator = (self.physics_accumulator + delta).min(physics_step * 3.0);
-        let mut physics_updates = 0;
-        while self.physics_accumulator >= physics_step && physics_updates < 3 {
+        self.physics_accumulator = (self.physics_accumulator + delta)
+            .min(physics_step * MAX_PHYSICS_STEPS_PER_RENDER_FRAME as f32);
+        let physics_updates = take_physics_steps(&mut self.physics_accumulator, physics_step);
+        for _ in 0..physics_updates {
             runtime.apply_physics(physics_step);
-            self.physics_accumulator -= physics_step;
-            physics_updates += 1;
         }
 
         // Fallback body inertia for models without a physics3.json. This does
@@ -808,7 +808,12 @@ fn resolve_parameter_index(parameter_ids: &[String], aliases: &[&str]) -> Option
 
 #[cfg(test)]
 mod parameter_mapping_tests {
-    use super::resolve_parameter_index;
+    use super::{
+        MAX_PHYSICS_STEPS_PER_RENDER_FRAME,
+        model_fit_scale,
+        resolve_parameter_index,
+        take_physics_steps,
+    };
 
     #[test]
     fn standard_parameter_id_has_priority() {
@@ -827,6 +832,82 @@ mod parameter_mapping_tests {
         let ids = vec!["ParamAngleX".to_string()];
         assert_eq!(resolve_parameter_index(&ids, &["ParamAngleZ", "HeadRoll"]), None);
     }
+
+    #[test]
+    fn portrait_viewport_fits_a_wide_model_without_horizontal_cropping() {
+        let aspect = 1080.0 / 2460.0;
+        let (scale_x, scale_y) = model_fit_scale(5.0, 2.0, aspect).unwrap();
+        assert!(5.0 * scale_x <= 1.85 + 0.0001);
+        assert!(2.0 * scale_y <= 1.85 + 0.0001);
+        assert!((5.0 * scale_x - 1.85).abs() < 0.0001);
+    }
+
+    #[test]
+    fn landscape_viewport_fits_a_tall_model_without_vertical_cropping() {
+        let aspect = 2460.0 / 1080.0;
+        let (scale_x, scale_y) = model_fit_scale(2.0, 5.0, aspect).unwrap();
+        assert!(2.0 * scale_x <= 1.85 + 0.0001);
+        assert!(5.0 * scale_y <= 1.85 + 0.0001);
+        assert!((5.0 * scale_y - 1.85).abs() < 0.0001);
+    }
+
+    #[test]
+    fn invalid_model_bounds_do_not_create_a_transform() {
+        assert!(model_fit_scale(0.0, 2.0, 0.5).is_none());
+        assert!(model_fit_scale(2.0, f32::NAN, 0.5).is_none());
+        assert!(model_fit_scale(2.0, 2.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn physics_at_sixty_fps_keeps_up_with_ten_fps_rendering() {
+        let step = 1.0 / 60.0;
+        let mut accumulator = 0.1;
+        let updates = take_physics_steps(&mut accumulator, step);
+        assert_eq!(updates, MAX_PHYSICS_STEPS_PER_RENDER_FRAME);
+        assert!(accumulator < 0.0001);
+    }
+
+    #[test]
+    fn lower_physics_rate_accumulates_between_render_frames() {
+        let step = 1.0 / 30.0;
+        let mut accumulator = 1.0 / 60.0;
+        assert_eq!(take_physics_steps(&mut accumulator, step), 0);
+        accumulator += 1.0 / 60.0;
+        assert_eq!(take_physics_steps(&mut accumulator, step), 1);
+        assert!(accumulator < 0.0001);
+    }
+}
+
+fn model_fit_scale(model_width: f32, model_height: f32, aspect: f32) -> Option<(f32, f32)> {
+    if !model_width.is_finite() || !model_height.is_finite() || !aspect.is_finite()
+        || model_width <= 0.0 || model_height <= 0.0 || aspect <= 0.0 {
+        return None;
+    }
+
+    // Matrix x/y scale must preserve the model's pixel aspect ratio:
+    // scale_x = scale_y / (screen_width / screen_height).
+    // In portrait, the maximum allowed vertical scale for width fitting is
+    // 1.85 * aspect / model_width (not 1.85 / (model_width * aspect)).
+    let fit_y = 1.85 / model_height;
+    let fit_x = 1.85 * aspect / model_width;
+    let scale_y = fit_x.min(fit_y);
+    let scale_x = scale_y / aspect;
+    Some((scale_x, scale_y))
+}
+
+fn take_physics_steps(accumulator: &mut f32, step: f32) -> u32 {
+    if !step.is_finite() || step <= 0.0 || !accumulator.is_finite() {
+        *accumulator = 0.0;
+        return 0;
+    }
+
+    let mut updates = 0;
+    while *accumulator + 0.000_001 >= step
+        && updates < MAX_PHYSICS_STEPS_PER_RENDER_FRAME {
+        *accumulator = (*accumulator - step).max(0.0);
+        updates += 1;
+    }
+    updates
 }
 
 fn fit_model_matrix(
@@ -849,11 +930,8 @@ fn fit_model_matrix(
         || model_width <= 0.0 || model_height <= 0.0 {
         return None;
     }
-    let aspect = width as f32 / height.max(1) as f32;
-    let fit_y = 1.85 / model_height;
-    let fit_x = 1.85 / (model_width * aspect);
-    let scale_y = fit_x.min(fit_y);
-    let scale_x = scale_y / aspect;
+    let aspect = width.max(1) as f32 / height.max(1) as f32;
+    let (scale_x, scale_y) = model_fit_scale(model_width, model_height, aspect)?;
     let center_x = (min_x + max_x) * 0.5;
     let center_y = (min_y + max_y) * 0.5;
     let mut matrix = Matrix44::identity();
