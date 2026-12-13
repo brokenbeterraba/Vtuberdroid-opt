@@ -1762,12 +1762,16 @@ public final class OverlayService extends Service {
         if (matrix != null && matrix.length >= 16) {
             // MediaPipe returns a column-major 4x4 matrix. Image-plane roll
             // is atan2(R10, R00); using R11 here coupled roll to pitch.
-            float r00 = matrix[0], r10 = matrix[1];
+            float r10 = matrix[1], r11 = matrix[5];
             float r12 = matrix[9], r02 = matrix[8], r22 = matrix[10];
+            // MediaPipe's 4x4 pose is column-major. For the Y-X-Z Euler
+            // decomposition used here, yaw is around Y, pitch around X and
+            // roll around Z. r10/r11 removes the shared cos(pitch) factor;
+            // r10/r00 incorrectly couples roll to yaw when the head turns.
             yaw = (float) Math.toDegrees(Math.atan2(r02, r22));
             pitch = (float) Math.toDegrees(Math.atan2(-r12,
                     Math.sqrt(r02 * r02 + r22 * r22)));
-            roll = (float) Math.toDegrees(Math.atan2(r10, r00));
+            roll = (float) Math.toDegrees(Math.atan2(r10, r11));
             if (!Float.isFinite(yaw) || !Float.isFinite(pitch) || !Float.isFinite(roll)) {
                 yaw = pitch = roll = 0.0f;
             }
@@ -1892,10 +1896,11 @@ public final class OverlayService extends Service {
         if (now - lastFaceDiagnosticsTimestamp >= 1500L) {
             lastFaceDiagnosticsTimestamp = now;
             VtuberLog.i("FaceTrack", String.format(java.util.Locale.US,
-                    "pose=(%.1f,%.1f,%.1f) matrix=[%.3f,%.3f,%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d gaze=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
+                    "pose=(%.1f,%.1f,%.1f) matrix=[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d gaze=(%.2f,%.2f) blinkRaw=(%.2f,%.2f) blinkFixed=(%.2f,%.2f) jaw=%.2f smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
                     yaw, pitch, roll,
                     matrix != null && matrix.length >= 16 ? matrix[0] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[1] : 0.0f,
+                    matrix != null && matrix.length >= 16 ? matrix[5] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[8] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[9] : 0.0f,
                     matrix != null && matrix.length >= 16 ? matrix[10] : 0.0f,
