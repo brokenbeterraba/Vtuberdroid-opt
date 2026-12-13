@@ -59,16 +59,19 @@ final class CameraFrameGeometry {
      */
     static int[] fitWithin(int sourceWidth, int sourceHeight,
                            int maxWidth, int maxHeight) {
-        if (sourceWidth <= 0 || sourceHeight <= 0 || maxWidth <= 0 || maxHeight <= 0) {
+        if (sourceWidth < 2 || sourceHeight < 2 || maxWidth < 2 || maxHeight < 2) {
             return new int[] { 0, 0 };
         }
         double scale = Math.min(1.0, Math.min(
                 (double) maxWidth / sourceWidth,
                 (double) maxHeight / sourceHeight));
-        int width = Math.max(2, (int) Math.floor(sourceWidth * scale));
-        int height = Math.max(2, (int) Math.floor(sourceHeight * scale));
-        width &= ~1;
-        height &= ~1;
-        return new int[] { Math.max(2, width), Math.max(2, height) };
+        // Round to the nearest even YUV dimension, then clamp to both bounds
+        // and source size. This avoids unnecessary loss of two pixels when the
+        // ideal scaled size lies just below an even number.
+        int width = (int) Math.round(sourceWidth * scale / 2.0) * 2;
+        int height = (int) Math.round(sourceHeight * scale / 2.0) * 2;
+        width = Math.min(width, Math.min(maxWidth & ~1, sourceWidth & ~1));
+        height = Math.min(height, Math.min(maxHeight & ~1, sourceHeight & ~1));
+        return new int[] { width, height };
     }
 }
