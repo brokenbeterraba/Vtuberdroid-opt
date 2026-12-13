@@ -71,3 +71,20 @@ The 0.17 branch addresses the most visible causes and adds better observability:
 The official VTube Studio mobile tracker is not an open-source component that can be copied or linked into this app. Its internal model and implementation are proprietary. This branch uses the same user-facing tracking principles—stable head axes, calibrated parameters, blink linking, loss recovery and sensitivity controls—on the open MediaPipe Face Landmarker pipeline.
 
 Device validation remains required. In particular, verify the matrix correction on the Moto E7 and Moto g(60) with front and rear cameras, portrait, both landscape directions, and 180° rotation. Compare the new matrix3x3 diagnostic values at each orientation before tuning sensitivities.
+
+
+## FaceTrack pipeline 0.18 test branch
+
+The 0.18 test branch makes two deliberately isolated changes before considering a tracker/model replacement:
+
+- A physical or display orientation change no longer closes and recreates the Camera2 session or the MediaPipe VIDEO task. The same tracker instance receives the current per-frame ImageProcessingOptions.rotationDegrees, and the existing neutral head reference is retained. This avoids deliberately resetting temporal tracking when the phone is rotated. It still needs physical validation on portrait, both landscape directions, and reverse portrait.
+- Mouth opening is no longer dependent only on the jawOpen/mouthFunnel blendshapes. The 478-point mesh provides a fallback measurement from the upper/lower lip-center gap (landmarks 13/14) normalized by mouth-corner distance (61/291). The fallback is merged with the model score, so it can keep lip motion moving when the optional blendshape output is absent or weak. Its pixel-distance calculation accounts for oriented frame dimensions and has JVM tests for 90-degree rotation invariance.
+
+The test branch intentionally keeps the official MediaPipe model and Camera2 capture for now. This isolates whether the failure comes from frame lifecycle/orientation handling and mouth-signal extraction before introducing a second camera framework or changing the inference model. The proprietary VTube Studio tracker is not embeddable. Some public Android MoCap projects also use MediaPipe; one current reference project uses a source-visible PolyForm Shield license that explicitly restricts competing products, so its code is not being incorporated into this app.
+
+Required device checks:
+1. Start in portrait, hold a neutral face for calibration, then open/close the mouth slowly and rapidly.
+2. Rotate the phone to landscape while keeping the face centered; tracking should not stop or recalibrate.
+3. Turn the head left/right and look up/down in both orientations, then rotate back to portrait.
+4. Test with microphone lip-sync off first, because an active microphone intentionally takes exclusive control of the mouth channel.
+5. Collect diagnostics showing inputRotation, physical/display orientation, jaw, mouthGeom, blendshapes presence, camera/inference FPS and dropped-frame percentage.
