@@ -311,6 +311,7 @@ public final class OverlayService extends Service {
     // Accessed only by the serialized FaceLandmarker worker.
     private final Map<String, Float> neutralBlendshapeBaseline = new HashMap<>();
     private int neutralCalibrationFrames;
+    private int neutralCalibrationAttempts;
     private boolean expressionBaselineReady;
     private int cameraSensorOrientation;
     private int lastCameraRotation;
@@ -1384,6 +1385,7 @@ public final class OverlayService extends Service {
                     faceBaseYaw = faceBasePitch = faceBaseRoll = 0.0f;
                     neutralBlendshapeBaseline.clear();
                     neutralCalibrationFrames = 0;
+                    neutralCalibrationAttempts = 0;
                     expressionBaselineReady = false;
                     lastFaceTimestamp = 0L;
                     lastFaceInferenceTimestamp = 0L;
@@ -1452,6 +1454,7 @@ public final class OverlayService extends Service {
                                     poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
                                     neutralBlendshapeBaseline.clear();
                                     neutralCalibrationFrames = 0;
+                                    neutralCalibrationAttempts = 0;
                                     expressionBaselineReady = false;
                                     lastFaceTimestamp = 0L;
                                     lastFaceResultTimestamp = 0L;
@@ -2043,7 +2046,16 @@ public final class OverlayService extends Service {
     }
 
     private void updateExpressionNeutralBaseline(Map<String, Float> blend) {
-        if (expressionBaselineReady || !FaceExpressionMath.isNeutralCalibrationFrame(blend)) return;
+        if (expressionBaselineReady) return;
+        neutralCalibrationAttempts++;
+        boolean relaxedFrame = FaceExpressionMath.isNeutralCalibrationFrame(blend);
+        // Prefer a genuinely relaxed face, but do not leave all expressions
+        // disabled forever if the user starts the app while talking/smiling.
+        // After five seconds, use a bounded fallback calibration window.
+        if (!relaxedFrame && neutralCalibrationAttempts < 150) return;
+        if (!relaxedFrame && neutralCalibrationAttempts == 150) {
+            VtuberLog.w("FaceTrack", "No neutral expression found after 5s; using fallback baseline window");
+        }
         neutralCalibrationFrames++;
         for (Map.Entry<String, Float> entry : blend.entrySet()) {
             float previous = neutralBlendshapeBaseline.containsKey(entry.getKey())
@@ -2282,6 +2294,7 @@ public final class OverlayService extends Service {
                 }
                 neutralBlendshapeBaseline.clear();
                 neutralCalibrationFrames = 0;
+                neutralCalibrationAttempts = 0;
                 expressionBaselineReady = false;
             });
             if (!closeQueued) {
@@ -2306,6 +2319,7 @@ public final class OverlayService extends Service {
         }
         neutralBlendshapeBaseline.clear();
         neutralCalibrationFrames = 0;
+        neutralCalibrationAttempts = 0;
         expressionBaselineReady = false;
         poseCalibrationFrames = 0;
         poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
