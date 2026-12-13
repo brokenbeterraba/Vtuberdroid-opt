@@ -1458,7 +1458,8 @@ public final class OverlayService extends Service {
 
     private int getCameraRotationDegrees(CameraCharacteristics characteristics) {
         int rotation = deviceOrientationDegrees;
-        if (rotation < 0) {
+        boolean fromOrientationSensor = rotation >= 0;
+        if (!fromOrientationSensor) {
             try {
                 int display = windowManager.getDefaultDisplay().getRotation();
                 switch (display) {
@@ -1470,15 +1471,26 @@ public final class OverlayService extends Service {
             } catch (Throwable ignored) { rotation = 0; }
         }
         Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
-        int result = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT
-                ? (cameraSensorOrientation + rotation) % 360
-                : (cameraSensorOrientation - rotation + 360) % 360;
+        boolean front = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
+        // OrientationEventListener reports clockwise degrees; Display#getRotation
+        // reports counterclockwise degrees. The two sources therefore use opposite
+        // signs in Camera2's sensor-to-device rotation formula.
+        int result;
+        if (fromOrientationSensor) {
+            result = front
+                    ? (cameraSensorOrientation + rotation) % 360
+                    : (cameraSensorOrientation - rotation + 360) % 360;
+        } else {
+            result = front
+                    ? (cameraSensorOrientation - rotation + 360) % 360
+                    : (cameraSensorOrientation + rotation) % 360;
+        }
         if (result != lastCameraRotation) {
             VtuberLog.i("CameraOrientation", "Input rotation=" + result
                     + " sensor=" + cameraSensorOrientation
                     + " device=" + rotation
-                    + " facing=" + (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT
-                            ? "front" : "back"));
+                    + " source=" + (fromOrientationSensor ? "physical-sensor" : "display-fallback")
+                    + " facing=" + (front ? "front" : "back"));
             lastCameraRotation = result;
         }
         return result;
