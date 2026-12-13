@@ -614,14 +614,27 @@ public final class OverlayService extends Service {
             }
         } else if (ACTION_RESET_POSITION.equals(action)) {
             scale = 1.0f;
+            portraitX = dp(24);
+            portraitY = dp(120);
+            portraitPositionSaved = true;
+            landscapeX = dp(24);
+            landscapeY = dp(24);
+            landscapePositionSaved = true;
             if (windowParams != null) {
-                windowParams.x = dp(24);
-                windowParams.y = dp(120);
+                windowParams.x = lastLandscape ? landscapeX : portraitX;
+                windowParams.y = lastLandscape ? landscapeY : portraitY;
                 saveOverlayPlacement();
                 updateOverlaySize();
             } else {
                 getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE).edit()
-                        .putInt("x", dp(24)).putInt("y", dp(120)).putFloat("scale", 1.0f).apply();
+                        .putInt("x", lastLandscape ? landscapeX : portraitX)
+                        .putInt("y", lastLandscape ? landscapeY : portraitY)
+                        .putFloat("scale", 1.0f)
+                        .putInt("portrait_x", portraitX).putInt("portrait_y", portraitY)
+                        .putBoolean("portrait_saved", true)
+                        .putInt("landscape_x", landscapeX).putInt("landscape_y", landscapeY)
+                        .putBoolean("landscape_saved", true)
+                        .apply();
                 if (renderThread == null && cameraThread == null && !micRunning) {
                     stopForeground(true);
                     stopSelf();
