@@ -101,9 +101,9 @@ public final class MainActivity extends Activity {
     private void showCameraResolutionSetup() {
         final String[] profiles = {"Economia de bateria", "Desempenho", "Qualidade"};
         final String[] descriptions = {
-                "Economia de bateria\\nMenor resolução de rastreamento e 15 FPS para economizar recursos.",
-                "Desempenho\\nCaptura reduzida para tentar manter o rastreamento em 60 FPS.",
-                "Qualidade\\nUsa a maior resolução de câmera identificada e busca 60 FPS."
+                "Economia de bateria\nMenor resolução de rastreamento e 15 FPS para economizar recursos.",
+                "Desempenho\nCaptura reduzida para tentar manter o rastreamento em 60 FPS.",
+                "Qualidade\nUsa a maior resolução de câmera identificada e busca 60 FPS."
         };
         final int[] selected = {1};
         String current = AppSettings.string(this, AppSettings.TRACKING_PROFILE, "performance");
@@ -178,7 +178,7 @@ public final class MainActivity extends Activity {
                 } else {
                     loadingCamera = false;
                     loadingHandler.removeCallbacks(loadingAnimation);
-                    status.setText("Câmera: " + (state == null ? "—" : state) + "\\n"
+                    status.setText("Câmera: " + (state == null ? "—" : state) + "\n"
                             + (detail == null ? "Sem detalhes" : detail));
                 }
             }
@@ -273,7 +273,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             sendBoolean(OverlayService.ACTION_CAMERA, true);
-            if (status != null) status.setText("Câmera: REINICIANDO\\nEncerrando a sessão anterior e abrindo uma nova…");
+            if (status != null) status.setText("Câmera: REINICIANDO\nEncerrando a sessão anterior e abrindo uma nova…");
         });
         root.addView(restartCamera);
 
@@ -404,7 +404,7 @@ public final class MainActivity extends Activity {
 
     private void selectModel(File modelFile, String label) {
         persistSelectedModel(modelFile);
-        status.setText("Selecionado: " + label + "\\nToque em Iniciar personagem flutuante.");
+        status.setText("Selecionado: " + label + "\nToque em Iniciar personagem flutuante.");
         if (overlayStarted) {
             Intent change = new Intent(this, OverlayService.class);
             change.setAction(OverlayService.ACTION_MODEL);
@@ -809,41 +809,41 @@ public final class MainActivity extends Activity {
             JSONObject refs = root.optJSONObject("FileReferences");
             if (refs == null) throw new IllegalArgumentException("FileReferences não existe neste JSON.");
             StringBuilder details = new StringBuilder();
-            details.append("Model: ").append(modelFile.getAbsolutePath()).append("\\n\\n");
+            details.append("Model: ").append(modelFile.getAbsolutePath()).append("\n\n");
             appendModelRef(details, "MOC", refs.optString("Moc", ""));
             appendModelRef(details, "Physics", refs.optString("Physics", ""));
             appendModelRef(details, "Pose", refs.optString("Pose", ""));
             appendModelRef(details, "UserData", refs.optString("UserData", ""));
             JSONArray textures = refs.optJSONArray("Textures");
             if (textures != null) {
-                details.append("\\nTexturas:\\n");
-                for (int i = 0; i < textures.length(); i++) details.append(" • ").append(textures.optString(i)).append("\\n");
+                details.append("\nTexturas:\n");
+                for (int i = 0; i < textures.length(); i++) details.append(" • ").append(textures.optString(i)).append("\n");
             }
             JSONArray expressions = refs.optJSONArray("Expressions");
             if (expressions != null) {
-                details.append("\\nExpressões JSON:\\n");
+                details.append("\nExpressões JSON:\n");
                 for (int i = 0; i < expressions.length(); i++) {
                     JSONObject expression = expressions.optJSONObject(i);
                     if (expression != null) details.append(" • ")
                             .append(expression.optString("Name", "expressão"))
                             .append(" → ").append(expression.optString("File", ""))
-                            .append("\\n");
+                            .append("\n");
                 }
             }
             JSONObject motions = refs.optJSONObject("Motions");
             if (motions != null) {
-                details.append("\\nMotions:\\n");
+                details.append("\nMotions:\n");
                 java.util.Iterator<String> groups = motions.keys();
                 while (groups.hasNext()) {
                     String group = groups.next();
                     JSONArray entries = motions.optJSONArray(group);
                     if (entries == null) continue;
-                    details.append(group).append(":\\n");
+                    details.append(group).append(":\n");
                     for (int i = 0; i < entries.length(); i++) {
                         JSONObject motion = entries.optJSONObject(i);
                         if (motion != null) details.append(" • ")
                                 .append(motion.optString("File", ""))
-                                .append("\\n");
+                                .append("\n");
                     }
                 }
             }
@@ -856,7 +856,7 @@ public final class MainActivity extends Activity {
     }
 
     private void appendModelRef(StringBuilder out, String label, String value) {
-        if (value != null && !value.isEmpty()) out.append(label).append(": ").append(value).append("\\n");
+        if (value != null && !value.isEmpty()) out.append(label).append(": ").append(value).append("\n");
     }
 
     private void chooseModelJson() {
@@ -891,7 +891,7 @@ public final class MainActivity extends Activity {
             }
             persistSelectedModel(selected);
             status.setText("Modelo selecionado pelo seletor: " + selectedModelPath
-                    + "\\nMantenha todos os arquivos referenciados na estrutura relativa original.");
+                    + "\nMantenha todos os arquivos referenciados na estrutura relativa original.");
             Toast.makeText(this, "Arquivo model3.json selecionado.", Toast.LENGTH_SHORT).show();
         } catch (Exception error) {
             Toast.makeText(this, "Falha ao abrir o JSON: " + error.getMessage(), Toast.LENGTH_LONG).show();
