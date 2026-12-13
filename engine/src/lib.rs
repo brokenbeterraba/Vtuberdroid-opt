@@ -367,8 +367,9 @@ impl Engine {
         {
             if let Some(reference) = references.first() {
                 if let Ok(motion) = load_motion(model_dir.join(reference.file())) {
-                    // Most exported idle motions are intended to loop.
-                    let mut player = MotionPlayer::with_looping(motion, true);
+                    // Respect the motion3.json Loop flag instead of forcing every
+                    // model's first idle/fallback motion into an endless loop.
+                    let mut player = MotionPlayer::new(motion);
                     player.apply_reference(reference);
                     let _ = animator.motions.play(player, MotionPriority::Idle);
                 }
