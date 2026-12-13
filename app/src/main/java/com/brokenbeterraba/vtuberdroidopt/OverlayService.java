@@ -195,8 +195,8 @@ public final class OverlayService extends Service {
     private ComponentCallbacks orientationCallbacks;
     private OrientationEventListener faceOrientationListener;
     private volatile int deviceOrientationDegrees = -1;
-    private int pendingDeviceOrientationDegrees = -1;
-    private long pendingDeviceOrientationSinceMs;
+    private volatile int pendingDeviceOrientationDegrees = -1;
+    private volatile long pendingDeviceOrientationSinceMs;
 
     private AudioRecord audioRecord;
     private Thread audioThread;
