@@ -2,7 +2,7 @@ use std::{
     ffi::{CStr, c_char, c_void},
     io::{self, Cursor},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     ptr::NonNull,
     sync::{
         Mutex,
@@ -49,6 +49,14 @@ static FACE_SMOOTHING_BITS: AtomicU32 = AtomicU32::new(0.65f32.to_bits());
 static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(512);
 static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(64);
 static RENDER_FPS: AtomicU32 = AtomicU32::new(24);
+
+enum EngineCommand {
+    PlayExpression(PathBuf),
+    PlayMotion(PathBuf),
+    StopExpressions,
+    StopMotions,
+}
+static ENGINE_COMMANDS: Mutex<Vec<EngineCommand>> = Mutex::new(Vec::new());
 
 const MAX_SOURCE_TEXTURE_SIDE: u32 = 4096;
 const MAX_TOTAL_TEXTURE_BYTES: u64 = 100 * 1024 * 1024;
@@ -136,6 +144,7 @@ impl AssetSource for MobileAssets {
 }
 
 struct LoadedAvatar {
+    model_dir: PathBuf,
     runtime: mocari::ModelRuntime,
     animator: ModelAnimator,
     textures: Vec<WgpuTexture>,
@@ -401,6 +410,7 @@ impl Engine {
         runtime.update_meshes().ok_or_else(|| "model mesh initialization failed".to_string())?;
 
         Ok(LoadedAvatar {
+            model_dir,
             runtime,
             animator,
             textures,
@@ -434,7 +444,97 @@ impl Engine {
         }
     }
 
+    fn process_pending_commands(&mut self) {
+        let commands = match ENGINE_COMMANDS.lock() {
+            Ok(mut pending) => std::mem::take(&mut *pending),
+            Err(poisoned) => {
+                warn!("[engine] command queue lock was poisoned; recovering pending commands");
+                std::mem::take(&mut *poisoned.into_inner())
+            }
+        };
+        if commands.is_empty() { return; }
+
+        let model_root = match self.avatar.model_dir.canonicalize() {
+            Ok(path) => path,
+            Err(error) => {
+                warn!("[engine] cannot resolve model directory for animation commands: {error}");
+                return;
+            }
+        };
+
+        for command in commands {
+            match command {
+                EngineCommand::StopExpressions => self.avatar.animator.expressions.stop_all(),
+                EngineCommand::StopMotions => self.avatar.animator.motions.stop_all(),
+                EngineCommand::PlayExpression(requested) => {
+                    let path = match requested.canonicalize() {
+                        Ok(path) if path.starts_with(&model_root) => path,
+                        Ok(_) => {
+                            warn!("[engine] rejected expression path outside the active model folder");
+                            continue;
+                        }
+                        Err(error) => {
+                            warn!("[engine] expression file cannot be opened: {error}");
+                            continue;
+                        }
+                    };
+                    let declared = self.avatar.runtime.model().expressions().iter().any(|reference| {
+                        model_root.join(reference.file()).canonicalize().ok().as_deref()
+                            == Some(path.as_path())
+                    });
+                    if !declared {
+                        warn!("[engine] rejected expression not declared by the active model3.json: {}", path.display());
+                        continue;
+                    }
+                    match load_expression(&path) {
+                        Ok(expression) => {
+                            info!("[engine] playing expression: {}", path.display());
+                            self.avatar.animator.expressions.play(expression);
+                        }
+                        Err(error) => warn!("[engine] expression load failed {}: {error}", path.display()),
+                    }
+                }
+                EngineCommand::PlayMotion(requested) => {
+                    let path = match requested.canonicalize() {
+                        Ok(path) if path.starts_with(&model_root) => path,
+                        Ok(_) => {
+                            warn!("[engine] rejected motion path outside the active model folder");
+                            continue;
+                        }
+                        Err(error) => {
+                            warn!("[engine] motion file cannot be opened: {error}");
+                            continue;
+                        }
+                    };
+                    let reference = self.avatar.runtime.model().motions().iter()
+                        .flat_map(|(_, references)| references.iter())
+                        .find(|reference| {
+                            model_root.join(reference.file()).canonicalize().ok().as_deref()
+                                == Some(path.as_path())
+                        });
+                    let Some(reference) = reference else {
+                        warn!("[engine] rejected motion not declared by the active model3.json: {}", path.display());
+                        continue;
+                    };
+                    match load_motion(&path) {
+                        Ok(motion) => {
+                            let mut player = MotionPlayer::new(motion);
+                            player.apply_reference(reference);
+                            if self.avatar.animator.motions.play(player, MotionPriority::Normal).is_some() {
+                                info!("[engine] playing motion: {}", path.display());
+                            } else {
+                                warn!("[engine] motion was rejected by the active priority: {}", path.display());
+                            }
+                        }
+                        Err(error) => warn!("[engine] motion load failed {}: {error}", path.display()),
+                    }
+                }
+            }
+        }
+    }
+
     fn render_frame(&mut self, delta: f32) -> Result<(), String> {
+        self.process_pending_commands();
         // Keep the Cubism frame order explicit so face tracking is applied before
         // physics. ModelAnimator::update() performs physics and mesh generation
         // internally; calling it here and then applying FaceTrack would advance
@@ -777,6 +877,40 @@ pub extern "C" fn vtuber_engine_set_face_tracking(
     if eye_squint_right.is_finite() { FACE_EYE_SQUINT_RIGHT_BITS.store(eye_squint_right.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
     if cheek_puff.is_finite() { FACE_CHEEK_PUFF_BITS.store(cheek_puff.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
     if smoothing.is_finite() { FACE_SMOOTHING_BITS.store(smoothing.clamp(0.0, 0.95).to_bits(), Ordering::Relaxed); }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_play_expression(path: *const c_char) {
+    if path.is_null() { return; }
+    let value = unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned();
+    if value.trim().is_empty() { return; }
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::PlayExpression(PathBuf::from(value)));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_play_motion(path: *const c_char) {
+    if path.is_null() { return; }
+    let value = unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned();
+    if value.trim().is_empty() { return; }
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::PlayMotion(PathBuf::from(value)));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_stop_expressions() {
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::StopExpressions);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_stop_motions() {
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::StopMotions);
+    }
 }
 
 #[no_mangle]
