@@ -1478,7 +1478,7 @@ public final class OverlayService extends Service {
                             lastInferenceCompletedTimestamp = SystemClock.elapsedRealtime();
                             lastInferenceDurationMs = lastInferenceCompletedTimestamp - inferenceStarted;
                             inferenceFrameCount.incrementAndGet();
-                            handleFaceResults(result, token);
+                            handleFaceResults(result, token, frameRotation);
                         } catch (Throwable error) {
                             VtuberLog.e("FaceTrack", "MediaPipe inference failed", error);
                         } finally {
@@ -1833,18 +1833,28 @@ public final class OverlayService extends Service {
         return result;
     }
 
-    private void handleFaceResults(FaceLandmarkerResult result, long token) {
+    private void handleFaceResults(FaceLandmarkerResult result, long token, int frameRotation) {
         if (cameraGeneration != token) return;
         long now = System.currentTimeMillis();
-        if (result == null || result.faceLandmarks().isEmpty()
-                || result.faceBlendshapes().isEmpty()
-                || result.faceBlendshapes().get().isEmpty()) {
+        if (result == null || result.faceLandmarks().isEmpty()) {
             if (lastFaceTimestamp == 0L || now - lastFaceTimestamp > 850L) {
-                neutralizeFaceAfterTrackingLoss();
+                if (!faceTrackingLost) {
+                    faceTrackingLost = true;
+                    faceLostAtMs = now;
+                    neutralizeFaceAfterTrackingLoss();
+                    VtuberLog.i("FaceTrack", "Face temporarily lost; retaining head calibration for fast reacquisition");
+                    // If initial calibration never completed, discard its partial
+                    // samples. A later reacquisition must not average across a gap.
+                    if (!faceBaselineReady) {
+                        poseCalibrationFrames = 0;
+                        poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
+                    }
+                }
                 String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
                 if ("lost".equals(profile)
-                        && AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true)
-                        && faceBaselineReady) {
+                        && AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, false)
+                        && faceBaselineReady && faceLostAtMs > 0L
+                        && now - faceLostAtMs > 3000L) {
                     faceBaselineReady = false;
                     poseCalibrationFrames = 0;
                     poseCalibrationYaw = poseCalibrationPitch = poseCalibrationRoll = 0.0;
@@ -1852,23 +1862,34 @@ public final class OverlayService extends Service {
                     neutralCalibrationFrames = 0;
                     neutralCalibrationAttempts = 0;
                     expressionBaselineReady = false;
-                    VtuberLog.i("FaceTrack", "Face lost; pose and expression references will recalibrate");
+                    VtuberLog.i("FaceTrack", "Face absent for 3s; optional auto-recenter is starting a fresh calibration");
                 }
             }
             return;
         }
+        if (faceTrackingLost) {
+            long lostDuration = faceLostAtMs > 0L ? now - faceLostAtMs : 0L;
+            VtuberLog.i("FaceTrack", "Face reacquired after " + lostDuration
+                    + "ms; restoring previous head reference");
+            faceTrackingLost = false;
+            faceLostAtMs = 0L;
+        }
 
         Map<String, Float> blend = new HashMap<>();
-        for (Category category : result.faceBlendshapes().get().get(0)) {
-            blend.put(category.categoryName(), category.score());
+        boolean hasBlendshapes = result.faceBlendshapes().isPresent()
+                && !result.faceBlendshapes().get().isEmpty();
+        if (hasBlendshapes) {
+            for (Category category : result.faceBlendshapes().get().get(0)) {
+                blend.put(category.categoryName(), category.score());
+            }
+            updateExpressionNeutralBaseline(blend);
         }
-        updateExpressionNeutralBaseline(blend);
 
         float[] matrix = result.facialTransformationMatrixes().isPresent()
                 && !result.facialTransformationMatrixes().get().isEmpty()
                 ? result.facialTransformationMatrixes().get().get(0) : null;
         float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
-        FacePoseMath.Angles pose = FacePoseMath.fromColumnMajor(matrix);
+        FacePoseMath.Angles pose = FacePoseMath.fromColumnMajor(matrix, frameRotation);
         if (pose != null) {
             yaw = pose.yawDegrees;
             pitch = pose.pitchDegrees;
