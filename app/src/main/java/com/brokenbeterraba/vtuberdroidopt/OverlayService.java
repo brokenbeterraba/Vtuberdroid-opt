@@ -618,18 +618,17 @@ public final class OverlayService extends Service {
             ensureOverlay();
             if (modelChanged) restartRenderEngine();
             else startRenderEngineIfReady();
+            cameraDesiredEnabled = AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true);
             if (cameraDesiredEnabled && cameraThread == null) {
-                requestCameraRestart("Revalidação do FaceTrack ao iniciar a sobreposição", false);
+                requestCameraRestart("Início do overlay: reabrindo a câmera conforme a preferência salva", false);
             }
             if (AppSettings.bool(this, AppSettings.MIC_ENABLED, false) && !micRunning) startMicrophone();
         } else if (ACTION_STOP.equals(action) || ACTION_EXIT.equals(action)) {
             boolean fullExit = ACTION_EXIT.equals(action);
             touchCaptureRequested = false;
             stopTouchCapture();
-            cameraDesiredEnabled = false;
-            AppSettings.prefs(this).edit()
-                    .putBoolean(AppSettings.CAMERA_ENABLED, false)
-                    .putBoolean(AppSettings.MIC_ENABLED, false).apply();
+            cameraDesiredEnabled = AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true);
+            AppSettings.prefs(this).edit().putBoolean(AppSettings.MIC_ENABLED, false).apply();
             stopMedia();
             removeOverlay();
             stopForeground(true);
@@ -1247,7 +1246,7 @@ public final class OverlayService extends Service {
 
     private String currentCameraConfigKey() {
         return AppSettings.string(this, AppSettings.CAMERA_FACING, "front") + "|"
-                + AppSettings.string(this, AppSettings.CAMERA_SIZE, "640x480") + "|"
+                + AppSettings.string(this, AppSettings.CAMERA_SIZE, "original") + "|"
                 + AppSettings.cameraFps(this) + "|"
                 + AppSettings.integer(this, AppSettings.FACE_DETECTION_CONFIDENCE, 40) + "|"
                 + AppSettings.integer(this, AppSettings.FACE_PRESENCE_CONFIDENCE, 40) + "|"
@@ -1352,24 +1351,28 @@ public final class OverlayService extends Service {
             }
             final int wantedWidth = AppSettings.cameraWidth(this);
             final int wantedHeight = AppSettings.cameraHeight(this);
-            final double targetAspect = (double) wantedWidth / wantedHeight;
-            final double targetArea = (double) wantedWidth * wantedHeight;
-            final Size chosen = Collections.min(supportedSizes, Comparator.comparingDouble(size -> {
-                double aspectDifference = Math.abs((double) size.getWidth()
-                        / Math.max(1, size.getHeight()) - targetAspect);
-                double areaRatio = (double) size.getWidth() * size.getHeight() / targetArea;
-                // Balance useful detail and matching aspect ratio. Never let an exact
-                // 16:9 match at 1280x720 beat a smaller stream near the target area.
-                double areaPenalty = Math.abs(Math.log(Math.max(0.01, areaRatio)));
-                return areaPenalty * 0.65 + aspectDifference * 0.80;
-            }));
+            final Size chosen;
+            if (wantedWidth <= 0 || wantedHeight <= 0) {
+                chosen = Collections.max(supportedSizes, Comparator.comparingLong(
+                        size -> (long) size.getWidth() * size.getHeight()));
+            } else {
+                final double targetAspect = (double) wantedWidth / wantedHeight;
+                final double targetArea = (double) wantedWidth * wantedHeight;
+                chosen = Collections.min(supportedSizes, Comparator.comparingDouble(size -> {
+                    double aspectDifference = Math.abs((double) size.getWidth()
+                            / Math.max(1, size.getHeight()) - targetAspect);
+                    double areaRatio = (double) size.getWidth() * size.getHeight() / targetArea;
+                    double areaPenalty = Math.abs(Math.log(Math.max(0.01, areaRatio)));
+                    return areaPenalty * 0.65 + aspectDifference * 0.80;
+                }));
+            }
             Integer sensor = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
             cameraSensorOrientation = sensor == null ? 0 : sensor;
             final Range<Integer> selectedFpsRange = chooseFps(characteristics, map, chosen);
             appliedCameraConfig = currentCameraConfigKey();
             VtuberLog.i("Camera", "Selected " + wantedFacing + " camera " + cameraId + " stream "
                     + chosen.getWidth() + "x" + chosen.getHeight()
-                    + ", requested FPS=" + AppSettings.cameraFps(this)
+                    + ", requested FPS=" + (AppSettings.cameraFps(this) <= 0 ? "ORIGINAL" : AppSettings.cameraFps(this))
                     + ", effective AE range=" + selectedFpsRange);
 
             final ImageReader reader = ImageReader.newInstance(
@@ -1449,14 +1452,12 @@ public final class OverlayService extends Service {
                         image = null;
                         return;
                     }
-                    // Keep the camera stream at the selected size/FPS, but feed
-                    // MediaPipe a bounded 480x360 image. Measure conversion separately
-                    // from model inference so slow camera copies are not misdiagnosed
-                    // as a slow FaceLandmarker.
+                    // Preserve the selected camera stream resolution all the way into
+                    // MediaPipe; no hidden 480x360 downscale is applied.
                     lastCameraFrameWidth = image.getWidth();
                     lastCameraFrameHeight = image.getHeight();
                     long conversionStarted = SystemClock.elapsedRealtime();
-                    bitmap = yuv420ToBitmap(image, 480, 360, frameBuffer);
+                    bitmap = yuv420ToBitmap(image, image.getWidth(), image.getHeight(), frameBuffer);
                     lastFrameConversionDurationMs = SystemClock.elapsedRealtime() - conversionStarted;
                     image.close();
                     image = null;
@@ -1688,10 +1689,16 @@ public final class OverlayService extends Service {
                 android.graphics.ImageFormat.YUV_420_888, size);
         int sizeLimit = minFrameDuration > 0L
                 ? Math.max(1, (int) (1_000_000_000L / minFrameDuration)) : 60;
-        int effectiveTarget = Math.min(requested, sizeLimit);
+        int effectiveTarget = requested <= 0 ? sizeLimit : Math.min(requested, sizeLimit);
         Range<Integer>[] ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
         if (ranges == null || ranges.length == 0) return new Range<>(Math.min(15, effectiveTarget), effectiveTarget);
         Range<Integer> best = ranges[0];
+        if (requested <= 0) {
+            for (Range<Integer> range : ranges) {
+                if (range.getUpper() <= sizeLimit && range.getUpper() > best.getUpper()) best = range;
+            }
+            return best;
+        }
         int bestScore = Integer.MAX_VALUE;
         for (Range<Integer> range : ranges) {
             int score;

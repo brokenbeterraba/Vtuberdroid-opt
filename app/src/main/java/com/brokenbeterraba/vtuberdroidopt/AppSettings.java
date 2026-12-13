@@ -2,6 +2,13 @@ package com.brokenbeterraba.vtuberdroidopt;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.os.Build;
+import org.json.JSONObject;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.util.Locale;
 
 public final class AppSettings {
     private static final String PREFS = "vtuberdroid_advanced";
@@ -33,7 +40,78 @@ public final class AppSettings {
     public static final String FACE_PRESENCE_CONFIDENCE = "face_presence_confidence";
     public static final String FACE_TRACKING_CONFIDENCE = "face_tracking_confidence";
 
+    public static final String APP_LANGUAGE = "app_language";
+    private static boolean configLoaded;
+    private static boolean writingConfig;
+    private static SharedPreferences.OnSharedPreferenceChangeListener configListener;
     private AppSettings() { }
+    private static synchronized void initializeConfig(Context context) {
+        if (configLoaded) return;
+        Context app = context.getApplicationContext();
+        SharedPreferences p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        File dir = new File(app.getFilesDir(), "config");
+        File file = new File(dir, "settings.json");
+        if (file.isFile()) try (FileInputStream in = new FileInputStream(file)) {
+            byte[] bytes = new byte[(int)Math.min(file.length(), 1048576)];
+            int n = in.read(bytes);
+            if (n > 0) {
+                JSONObject json = new JSONObject(new String(bytes, 0, n, "UTF-8"));
+                SharedPreferences.Editor e = p.edit();
+                java.util.Iterator<String> it = json.keys();
+                while (it.hasNext()) {
+                    String k = it.next(); Object v = json.opt(k);
+                    if (v instanceof Boolean) e.putBoolean(k, (Boolean)v);
+                    else if (v instanceof Number) e.putInt(k, ((Number)v).intValue());
+                    else if (v instanceof String) e.putString(k, (String)v);
+                }
+                writingConfig = true; e.commit(); writingConfig = false;
+            }
+        } catch (Throwable error) { android.util.Log.w("AppSettings", "Config load failed", error); }
+        configListener = (shared, key) -> saveConfig(app, shared);
+        p.registerOnSharedPreferenceChangeListener(configListener);
+        configLoaded = true;
+        saveConfig(app, p);
+    }
+    private static synchronized void saveConfig(Context context, SharedPreferences p) {
+        if (writingConfig) return;
+        try {
+            File dir = new File(context.getFilesDir(), "config");
+            if (!dir.exists() && !dir.mkdirs()) return;
+            JSONObject json = new JSONObject();
+            for (java.util.Map.Entry<String, ?> entry : p.getAll().entrySet()) {
+                Object v = entry.getValue();
+                if (v instanceof String || v instanceof Boolean || v instanceof Number) json.put(entry.getKey(), v);
+            }
+            File tmp = new File(dir, "settings.json.tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(json.toString(2).getBytes("UTF-8")); out.getFD().sync();
+            }
+            File target = new File(dir, "settings.json");
+            if (!tmp.renameTo(target)) {
+                try (FileInputStream in = new FileInputStream(tmp); FileOutputStream out = new FileOutputStream(target)) {
+                    byte[] b = new byte[8192]; int n; while ((n=in.read(b))>0) out.write(b,0,n); out.getFD().sync();
+                }
+                tmp.delete();
+            }
+        } catch (Throwable error) { android.util.Log.w("AppSettings", "Config save failed", error); }
+    }
+    public static Context localizedContext(Context base) {
+        String selected = string(base, APP_LANGUAGE, "system");
+        Locale locale = "system".equals(selected)
+                ? (Build.VERSION.SDK_INT >= 24 ? base.getResources().getConfiguration().getLocales().get(0)
+                    : base.getResources().getConfiguration().locale)
+                : Locale.forLanguageTag(selected);
+        Configuration config = new Configuration(base.getResources().getConfiguration());
+        config.setLocale(locale);
+        return base.createConfigurationContext(config);
+    }
+    public static String language(Context context) {
+        String selected = string(context, APP_LANGUAGE, "system");
+        if (!"system".equals(selected)) return selected;
+        Locale locale = Build.VERSION.SDK_INT >= 24 ? context.getResources().getConfiguration().getLocales().get(0)
+                : context.getResources().getConfiguration().locale;
+        return locale == null ? "pt" : locale.getLanguage();
+    }
 
     /**
      * The 0.20 stable FaceTrack restore defaults to the selfie camera once.
@@ -41,6 +119,10 @@ public final class AppSettings {
      */
     public static void migrateStable020CameraDefault(Context context) {
         SharedPreferences preferences = prefs(context);
+        if (!preferences.getBoolean("camera_original_defaults_applied", false)) {
+            preferences.edit().putString(CAMERA_SIZE, "original").putString(CAMERA_FPS, "0")
+                    .putBoolean("camera_original_defaults_applied", true).apply();
+        }
         if (!preferences.getBoolean("facetrack_stable_020_camera_default_applied", false)) {
             preferences.edit()
                     .putString(CAMERA_FACING, "front")
@@ -50,6 +132,7 @@ public final class AppSettings {
         }
     }
     public static SharedPreferences prefs(Context c) {
+        initializeConfig(c);
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
     public static String string(Context c, String key, String fallback) {
@@ -62,20 +145,22 @@ public final class AppSettings {
         return prefs(c).getBoolean(key, fallback);
     }
     public static int cameraWidth(Context c) {
-        String[] parts = string(c, CAMERA_SIZE, "640x480").split("x");
-        try { return Math.max(160, Integer.parseInt(parts[0])); }
-        catch (Exception ignored) { return 320; }
+        String value = string(c, CAMERA_SIZE, "original");
+        if ("original".equals(value)) return 0;
+        String[] parts = value.split("x");
+        try { return Math.max(160, Integer.parseInt(parts[0])); } catch (Exception ignored) { return 640; }
     }
     public static int cameraHeight(Context c) {
-        String[] parts = string(c, CAMERA_SIZE, "640x480").split("x");
-        try { return Math.max(120, Integer.parseInt(parts[1])); }
-        catch (Exception ignored) { return 240; }
+        String value = string(c, CAMERA_SIZE, "original");
+        if ("original".equals(value)) return 0;
+        String[] parts = value.split("x");
+        try { return Math.max(120, Integer.parseInt(parts[1])); } catch (Exception ignored) { return 480; }
     }
     private static int parseStringInt(Context c, String key, int fallback) {
         try { return Integer.parseInt(string(c, key, String.valueOf(fallback))); }
         catch (Exception ignored) { return fallback; }
     }
-    public static int cameraFps(Context c) { return parseStringInt(c, CAMERA_FPS, 30); }
+    public static int cameraFps(Context c) { return parseStringInt(c, CAMERA_FPS, 0); }
     public static int renderFps(Context c) { return parseStringInt(c, RENDER_FPS, 30); }
     public static int physicsFps(Context c) { return parseStringInt(c, PHYSICS_FPS, 30); }
     public static int textureSide(Context c) { return parseStringInt(c, TEXTURE_SIDE, 2048); }

@@ -18,10 +18,15 @@ import android.widget.Toast;
 public final class AdvancedSettingsActivity extends Activity {
     private android.content.SharedPreferences prefs;
 
+    @Override protected void attachBaseContext(android.content.Context newBase) {
+        super.attachBaseContext(AppSettings.localizedContext(newBase));
+    }
+
     @Override protected void onCreate(Bundle state) {
         ThemeHelper.apply(this);
         super.onCreate(state);
         prefs = AppSettings.prefs(this);
+        String languageBefore = prefs.getString(AppSettings.APP_LANGUAGE, "system");
         int pad = dp(16);
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
@@ -35,16 +40,18 @@ public final class AdvancedSettingsActivity extends Activity {
         title.setTextSize(23);
         title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
-        addNote(root, "Configuração móvel recomendada para rastreamento estável: câmera frontal, captura 640 × 480, entrada facial limitada a 480 × 360 e orçamento de texturas de 64 MB. A malha facial permanece completa; apenas a imagem de entrada é reduzida.");
+        addNote(root, "A resolução e o FPS originais usam o maior fluxo em tempo real oferecido pela câmera. O rastreador recebe a imagem na mesma resolução selecionada.");
+        addSpinner(root, "Idioma do aplicativo", new String[]{"Automático (idioma do sistema)", "Português", "English", "Español"},
+                AppSettings.APP_LANGUAGE, new String[]{"system","pt","en","es"}, "system");
 
         addSpinner(root, "Tema do aplicativo", new String[]{"Automático do sistema", "Claro", "Escuro"},
                 AppSettings.APP_THEME, new String[]{"system","light","dark"}, "system");
         addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
-        addSpinner(root, "Resolução da captura facial", new String[]{"160 × 120", "320 × 240", "640 × 480 (padrão)", "1280 × 720 (720p)", "1920 × 1080 (1080p)", "3840 × 2160 (4K)"},
-                AppSettings.CAMERA_SIZE, new String[]{"160x120","320x240","640x480","1280x720","1920x1080","3840x2160"}, "640x480");
-        addSpinner(root, "FPS da câmera", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
-                AppSettings.CAMERA_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
+        addSpinner(root, "Resolução da câmera", new String[]{"Resolução original", "160 × 120", "320 × 240", "640 × 480", "1280 × 720 (720p)", "1920 × 1080 (1080p)", "3840 × 2160 (4K)"},
+                AppSettings.CAMERA_SIZE, new String[]{"original","160x120","320x240","640x480","1280x720","1920x1080","3840x2160"}, "original");
+        addSpinner(root, "FPS da câmera", new String[]{"FPS original", "12 FPS", "15 FPS", "24 FPS", "30 FPS", "40 FPS", "50 FPS", "60 FPS"},
+                AppSettings.CAMERA_FPS, new String[]{"0","12","15","24","30","40","50","60"}, "0");
         addSpinner(root, "FPS do renderizador Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
                 AppSettings.RENDER_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
         addSpinner(root, "FPS da física Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
@@ -110,6 +117,7 @@ public final class AdvancedSettingsActivity extends Activity {
             update.setAction(OverlayService.ACTION_CONFIG);
             startServiceCompat(update);
             Toast.makeText(this, "Configurações salvas.", Toast.LENGTH_SHORT).show();
+            if (!languageBefore.equals(AppSettings.string(this, AppSettings.APP_LANGUAGE, "system"))) recreate();
             finish();
         });
         root.addView(save);

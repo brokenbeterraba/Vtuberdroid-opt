@@ -55,6 +55,26 @@ public final class MainActivity extends Activity {
     private android.content.BroadcastReceiver cameraStatusReceiver;
     private android.content.BroadcastReceiver shutdownReceiver;
     private int appliedThemeStyle;
+    private final android.os.Handler loadingHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int loadingFrame;
+    private boolean loadingCamera;
+    private final Runnable loadingAnimation = new Runnable() {
+        @Override public void run() {
+            if (!loadingCamera || status == null) return;
+            String[] stones = {"◆ ◆ ◆ ◆", "◇ ◆ ◆ ◆", "◇ ◇ ◆ ◆", "◇ ◇ ◇ ◆",
+                    "◇ ◇ ◇ ◇", "◆ ◇ ◇ ◇", "◆ ◆ ◇ ◇", "◆ ◆ ◆ ◇"};
+            String lang = AppSettings.language(MainActivity.this);
+            String label = "en".equals(lang) ? "Loading camera"
+                    : "es".equals(lang) ? "Cargando cámara" : "Carregando câmera";
+            status.setText(label + "  " + stones[loadingFrame++ % stones.length]);
+            loadingHandler.postDelayed(this, 280L);
+        }
+    };
+
+    @Override
+    protected void attachBaseContext(android.content.Context newBase) {
+        super.attachBaseContext(AppSettings.localizedContext(newBase));
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -80,6 +100,12 @@ public final class MainActivity extends Activity {
                 new android.content.IntentFilter("com.brokenbeterraba.vtuberdroidopt.CAMERA_STATUS"));
         refreshModels();
         requestStartupPermissions();
+    }
+
+    @Override protected void onDestroy() {
+        loadingCamera = false;
+        loadingHandler.removeCallbacks(loadingAnimation);
+        super.onDestroy();
     }
 
     @Override protected void onResume() {
@@ -126,10 +152,9 @@ public final class MainActivity extends Activity {
         start.setOnClickListener(v -> startOverlay());
         root.addView(start);
 
-        Button stop = button("Parar overlay e captura");
+        Button stop = button("Parar overlay e rastreamento");
         stop.setOnClickListener(v -> {
             overlayStarted = false;
-            if (cameraSwitch != null) cameraSwitch.setChecked(false);
             if (micSwitch != null) micSwitch.setChecked(false);
             sendService(OverlayService.ACTION_STOP);
         });
@@ -885,7 +910,7 @@ public final class MainActivity extends Activity {
             ensureStorageAccess();
             return;
         }
-        if (cameraSwitch != null && cameraSwitch.isChecked()
+        if (AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true)
                 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
             return;
@@ -895,7 +920,7 @@ public final class MainActivity extends Activity {
         i.putExtra(OverlayService.EXTRA_MODEL, selectedModelPath);
         startServiceCompat(i);
         overlayStarted = true;
-        if (cameraSwitch != null && cameraSwitch.isChecked()
+        if (AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true)
                 && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             sendBoolean(OverlayService.ACTION_CAMERA, true);
         }
