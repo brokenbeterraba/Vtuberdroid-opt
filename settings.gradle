@@ -1,7 +1,22 @@
-pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+pluginManagement {
+    repositories {
+        google()
+        // Secondary Maven Central endpoint in case repo.maven.apache.org is unavailable.
+        maven { url = uri("https://repo1.maven.org/maven2/") }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); mavenCentral() }
+    repositories {
+        google()
+        // Keep the alternate endpoint available for transitive and app dependencies.
+        maven { url = uri("https://repo1.maven.org/maven2/") }
+        mavenCentral()
+    }
 }
+
 rootProject.name = "VtuberDroidOpt"
 include(":app")
