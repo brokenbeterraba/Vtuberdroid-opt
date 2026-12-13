@@ -388,9 +388,34 @@ impl Engine {
             "ParamMouthForm", "ParamBrowLY", "ParamBrowRY",
             "ParamEyeLSmile", "ParamEyeRSmile", "ParamCheek",
         ];
-        let face_parameter_indices = face_parameter_ids.map(|id| runtime.parameter_index(id));
+        // Preserve the Cubism standard IDs as first choice, but accept common
+        // artist naming variants when a model does not use the standard spelling.
+        let face_parameter_aliases: [&[&str]; 14] = [
+            &["ParamAngleX", "AngleX", "HeadAngleX"],
+            &["ParamAngleY", "AngleY", "HeadAngleY"],
+            &["ParamAngleZ", "AngleZ", "HeadAngleZ", "HeadRoll"],
+            &["ParamEyeBallX", "EyeBallX", "EyeX"],
+            &["ParamEyeBallY", "EyeBallY", "EyeY"],
+            &["ParamEyeLOpen", "EyeLOpen", "EyeLeftOpen"],
+            &["ParamEyeROpen", "EyeROpen", "EyeRightOpen"],
+            &["ParamMouthOpenY", "MouthOpenY", "MouthOpen"],
+            &["ParamMouthForm", "MouthForm"],
+            &["ParamBrowLY", "BrowLY", "BrowLeftY"],
+            &["ParamBrowRY", "BrowRY", "BrowRightY"],
+            &["ParamEyeLSmile", "EyeLSmile", "EyeLeftSmile"],
+            &["ParamEyeRSmile", "EyeRSmile", "EyeRightSmile"],
+            &["ParamCheek", "Cheek", "CheekPuff"],
+        ];
+        let face_parameter_indices = face_parameter_aliases
+            .map(|aliases| resolve_parameter_index(runtime.parameter_ids(), aliases));
         let body_parameter_ids = ["ParamBodyAngleX", "ParamBodyAngleY", "ParamBodyAngleZ"];
-        let body_parameter_indices = body_parameter_ids.map(|id| runtime.parameter_index(id));
+        let body_parameter_aliases: [&[&str]; 3] = [
+            &["ParamBodyAngleX", "BodyAngleX"],
+            &["ParamBodyAngleY", "BodyAngleY"],
+            &["ParamBodyAngleZ", "BodyAngleZ"],
+        ];
+        let body_parameter_indices = body_parameter_aliases
+            .map(|aliases| resolve_parameter_index(runtime.parameter_ids(), aliases));
         for (id, index) in body_parameter_ids.iter().zip(body_parameter_indices.iter()) {
             match index {
                 Some(position) => info!("[Physics] Generic body inertia mapped {} to parameter {}", id, position),
@@ -718,6 +743,44 @@ impl Engine {
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
         Ok(())
+    }
+}
+
+fn resolve_parameter_index(parameter_ids: &[String], aliases: &[&str]) -> Option<usize> {
+    // Prefer exact standard IDs before case-insensitive aliases.
+    for alias in aliases {
+        if let Some(index) = parameter_ids.iter().position(|id| id == alias) {
+            return Some(index);
+        }
+    }
+    for alias in aliases {
+        if let Some(index) = parameter_ids.iter().position(|id| id.eq_ignore_ascii_case(alias)) {
+            return Some(index);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod parameter_mapping_tests {
+    use super::resolve_parameter_index;
+
+    #[test]
+    fn standard_parameter_id_has_priority() {
+        let ids = vec!["AngleX".to_string(), "ParamAngleX".to_string()];
+        assert_eq!(resolve_parameter_index(&ids, &["ParamAngleX", "AngleX"]), Some(1));
+    }
+
+    #[test]
+    fn common_artist_alias_is_resolved_case_insensitively() {
+        let ids = vec!["headroll".to_string()];
+        assert_eq!(resolve_parameter_index(&ids, &["ParamAngleZ", "HeadRoll"]), Some(0));
+    }
+
+    #[test]
+    fn missing_parameter_is_not_guessed() {
+        let ids = vec!["ParamAngleX".to_string()];
+        assert_eq!(resolve_parameter_index(&ids, &["ParamAngleZ", "HeadRoll"]), None);
     }
 }
 
