@@ -1347,8 +1347,27 @@ public final class OverlayService extends Service {
             final int wantedHeight = AppSettings.cameraHeight(this);
             final Size chosen;
             if (wantedWidth <= 0 || wantedHeight <= 0) {
-                chosen = Collections.max(supportedSizes, Comparator.comparingLong(
-                        size -> (long) size.getWidth() * size.getHeight()));
+                // "Original" means a conventional real-time video stream, not the
+                // largest still-like or square output exposed by the camera HAL.
+                // Prefer a landscape 16:9/4:3 preview at or below 1080p.
+                java.util.ArrayList<Size> normalVideoSizes = new java.util.ArrayList<>();
+                for (Size candidate : supportedSizes) {
+                    double ratio = (double) candidate.getWidth() / Math.max(1, candidate.getHeight());
+                    long area = (long) candidate.getWidth() * candidate.getHeight();
+                    if (ratio >= 1.25 && ratio <= 2.0 && area <= 1920L * 1080L) {
+                        normalVideoSizes.add(candidate);
+                    }
+                }
+                if (normalVideoSizes.isEmpty()) {
+                    for (Size candidate : supportedSizes) {
+                        long area = (long) candidate.getWidth() * candidate.getHeight();
+                        if (area <= 1920L * 1080L) normalVideoSizes.add(candidate);
+                    }
+                }
+                chosen = Collections.max(normalVideoSizes.isEmpty() ? supportedSizes : normalVideoSizes,
+                        Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight()));
+                VtuberLog.i("Camera", "Original profile selected a normal video stream from "
+                        + supportedSizes.size() + " supported YUV sizes");
             } else {
                 final double targetAspect = (double) wantedWidth / wantedHeight;
                 final double targetArea = (double) wantedWidth * wantedHeight;
