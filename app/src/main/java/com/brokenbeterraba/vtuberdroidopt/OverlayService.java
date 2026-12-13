@@ -2238,10 +2238,19 @@ public final class OverlayService extends Service {
         ActivityManager.MemoryInfo memoryInfo = new ActivityManager.MemoryInfo();
         if (activityManager != null) activityManager.getMemoryInfo(memoryInfo);
         long total = memoryInfo.totalMem;
-        // Keep the full 478-point model. Only cap input pixels for low-RAM devices:
-        // <=2.5 GB -> 480x360, <=4.5 GB -> 640x480, larger -> 960x720.
-        if (total > 0L && total <= 2_500_000_000L) return new int[] {480, 360};
-        if (total > 0L && total <= 4_500_000_000L) return new int[] {640, 480};
+        long available = memoryInfo.availMem;
+        // Keep the full 478-point model. Adapt input pixels to both device class
+        // and current memory pressure, so a 6/8 GB device under pressure does not
+        // force a large temporary Bitmap/MPImage allocation.
+        if ((total > 0L && total <= 2_500_000_000L)
+                || memoryInfo.lowMemory
+                || (available > 0L && available < 512L * 1024L * 1024L)) {
+            return new int[] {480, 360};
+        }
+        if ((total > 0L && total <= 4_500_000_000L)
+                || (available > 0L && available < 1024L * 1024L * 1024L)) {
+            return new int[] {640, 480};
+        }
         return new int[] {960, 720};
     }
 
