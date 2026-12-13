@@ -169,6 +169,7 @@ struct Engine {
     avatar: LoadedAvatar,
     last_frame: Instant,
     smoothed_face: [f32; 14],
+    previous_face_target: [f32; 14],
     face_derivative: [f32; 14],
     physics_accumulator: f32,
 }
@@ -293,6 +294,7 @@ impl Engine {
             avatar,
             last_frame: Instant::now(),
             smoothed_face: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            previous_face_target: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             face_derivative: [0.0; 14],
             physics_accumulator: 0.0,
         })
@@ -634,8 +636,10 @@ impl Engine {
             };
             let bounded_target = target.clamp(minimum, maximum);
             let channel_scale = if position <= 2 { 60.0 } else { 1.0 };
-            let normalized_delta = (bounded_target - *current) / channel_scale;
-            let derivative = normalized_delta / filter_dt;
+            let normalized_target = bounded_target / channel_scale;
+            let normalized_previous = self.previous_face_target[position] / channel_scale;
+            let derivative = (normalized_target - normalized_previous) / filter_dt;
+            self.previous_face_target[position] = bounded_target;
             let derivative_alpha = one_euro_alpha(filter_dt, 1.0);
             self.face_derivative[position] +=
                 (derivative - self.face_derivative[position]) * derivative_alpha;
