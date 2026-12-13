@@ -46,9 +46,10 @@ static FACE_EYE_SQUINT_LEFT_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_EYE_SQUINT_RIGHT_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_CHEEK_PUFF_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_SMOOTHING_BITS: AtomicU32 = AtomicU32::new(0.65f32.to_bits());
-static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(512);
-static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(64);
-static RENDER_FPS: AtomicU32 = AtomicU32::new(24);
+static TEXTURE_SIDE: AtomicU32 = AtomicU32::new(4096);
+static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(256);
+static RENDER_FPS: AtomicU32 = AtomicU32::new(30);
+static PHYSICS_FPS: AtomicU32 = AtomicU32::new(30);
 
 enum EngineCommand {
     PlayExpression(PathBuf),
@@ -74,8 +75,8 @@ impl MobileAssets {
         Self {
             decode_lock: Mutex::new(()),
             decoded_budget: Mutex::new(0),
-            max_texture_side: max_texture_side.clamp(128, 2048),
-            decoded_budget_limit: u64::from(memory_budget_mb.clamp(8, 100)) * 1024 * 1024,
+            max_texture_side: max_texture_side.clamp(128, 4096),
+            decoded_budget_limit: u64::from(memory_budget_mb.clamp(8, 256)) * 1024 * 1024,
         }
     }
 
@@ -167,6 +168,7 @@ struct Engine {
     avatar: LoadedAvatar,
     last_frame: Instant,
     smoothed_face: [f32; 14],
+    physics_accumulator: f32,
 }
 
 impl Engine {
@@ -289,6 +291,7 @@ impl Engine {
             avatar,
             last_frame: Instant::now(),
             smoothed_face: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            physics_accumulator: 0.0,
         })
     }
 
@@ -605,7 +608,10 @@ impl Engine {
         ];
         let smoothing = f32::from_bits(FACE_SMOOTHING_BITS.load(Ordering::Relaxed))
             .clamp(0.0, 0.95);
-        let alpha = (1.0 - smoothing).clamp(0.02, 1.0);
+        let face_active = FACE_TRACKING_ACTIVE.load(Ordering::Relaxed);
+        // When tracking stops, return gently to neutral and close the eyes instead
+        // of freezing the last face pose or snapping the eyes fully open.
+        let alpha = if face_active { (1.0 - smoothing).clamp(0.02, 1.0) } else { 0.035 };
         for (position, (current, target)) in self.smoothed_face.iter_mut().zip(targets).enumerate() {
             if !target.is_finite() {
                 continue;
@@ -621,7 +627,6 @@ impl Engine {
         let yaw = self.smoothed_face[0] * 0.5;
         let pitch = self.smoothed_face[1] * -0.5;
         let roll = self.smoothed_face[2] * -0.5;
-        let face_active = FACE_TRACKING_ACTIVE.load(Ordering::Relaxed);
         let lip_level = f32::from_bits(LIP_SYNC_LEVEL_BITS.load(Ordering::Relaxed))
             .clamp(0.0, 1.0);
         let mouth_open = self.smoothed_face[7].clamp(0.0, 1.0).max(lip_level);
@@ -641,10 +646,6 @@ impl Engine {
         ];
         for (position, (index, value)) in self.avatar.face_parameter_indices.iter()
                 .zip(values).enumerate() {
-            // When no face is present, retain native blinking and audio lip-sync.
-            if !face_active && position >= 5 {
-                continue;
-            }
             if let Some(parameter_index) = index {
                 runtime.set_parameter_by_index(*parameter_index, value);
             }
@@ -655,7 +656,14 @@ impl Engine {
         animator.expressions.tick(delta);
         animator.expressions.apply(runtime);
         // Apply model-authored Cubism physics when the model includes physics3.json.
-        runtime.apply_physics(delta);
+        let physics_step = 1.0 / PHYSICS_FPS.load(Ordering::Relaxed).clamp(10, 60) as f32;
+        self.physics_accumulator = (self.physics_accumulator + delta).min(physics_step * 3.0);
+        let mut physics_updates = 0;
+        while self.physics_accumulator >= physics_step && physics_updates < 3 {
+            runtime.apply_physics(physics_step);
+            self.physics_accumulator -= physics_step;
+            physics_updates += 1;
+        }
 
         // Fallback body inertia for models without a physics3.json. This does
         // not invent hair rigging: it drives the standard body-angle parameters
@@ -861,7 +869,7 @@ pub extern "C" fn vtuber_engine_run(
 
         while ENGINE_SESSION.load(Ordering::Acquire) == session {
             let frame_start = Instant::now();
-            let target_fps = RENDER_FPS.load(Ordering::Relaxed).clamp(10, 30) as u64;
+            let target_fps = RENDER_FPS.load(Ordering::Relaxed).clamp(10, 60) as u64;
             let frame_interval = Duration::from_nanos(1_000_000_000 / target_fps);
             let next_width = SURFACE_WIDTH.load(Ordering::Relaxed).max(1);
             let next_height = SURFACE_HEIGHT.load(Ordering::Relaxed).max(1);
@@ -978,9 +986,10 @@ pub extern "C" fn vtuber_engine_stop_motions() {
 
 #[no_mangle]
 pub extern "C" fn vtuber_engine_set_texture_config(
-    max_texture_side: u32, memory_budget_mb: u32, render_fps: u32,
+    max_texture_side: u32, memory_budget_mb: u32, render_fps: u32, physics_fps: u32,
 ) {
-    TEXTURE_SIDE.store(max_texture_side.clamp(128, 2048), Ordering::Relaxed);
-    TEXTURE_BUDGET_MB.store(memory_budget_mb.clamp(8, 100), Ordering::Relaxed);
-    RENDER_FPS.store(render_fps.clamp(10, 30), Ordering::Relaxed);
+    TEXTURE_SIDE.store(max_texture_side.clamp(128, 4096), Ordering::Relaxed);
+    TEXTURE_BUDGET_MB.store(memory_budget_mb.clamp(8, 256), Ordering::Relaxed);
+    RENDER_FPS.store(render_fps.clamp(10, 60), Ordering::Relaxed);
+    PHYSICS_FPS.store(physics_fps.clamp(10, 60), Ordering::Relaxed);
 }
