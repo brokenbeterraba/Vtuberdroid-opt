@@ -1500,7 +1500,10 @@ public final class OverlayService extends Service {
                         lastFrameConversionDurationMs = 0L;
                     } else {
                         long conversionStarted = SystemClock.elapsedRealtime();
-                        bitmap = yuv420ToBitmap(image, image.getWidth(), image.getHeight(), frameBuffer);
+                        // Keep the camera stream at its negotiated native size, but cap the
+                        // CPU YUV conversion/inference input at 640x480 while preserving
+                        // aspect ratio. This prevents multi-megapixel per-pixel Java work.
+                        bitmap = yuv420ToBitmap(image, 640, 480, frameBuffer);
                         lastFrameConversionDurationMs = SystemClock.elapsedRealtime() - conversionStarted;
                         image.close();
                         image = null;
