@@ -36,6 +36,7 @@ public final class MainActivity extends Activity {
     private static final int REQ_MIC = 12;
     private static final int REQ_OVERLAY = 13;
     private static final int REQ_MODEL_JSON = 14;
+    private static final int REQ_STARTUP = 15;
     private static final String ROOT_PATH = "/storage/emulated/0/vtuberdroid";
     private static final int MAX_MODELS = 200;
     private static final int MAX_SCAN_DEPTH = 7;
@@ -70,6 +71,7 @@ public final class MainActivity extends Activity {
         registerReceiver(cameraStatusReceiver,
                 new android.content.IntentFilter("com.brokenbeterraba.vtuberdroidopt.CAMERA_STATUS"));
         refreshModels();
+        requestStartupPermissions();
     }
 
     private void buildNativeUi() {
@@ -121,7 +123,7 @@ public final class MainActivity extends Activity {
         cameraSwitch = new Switch(this);
         cameraSwitch.setText("Câmera / FaceTrack — reinicia e verifica a sessão");
         cameraSwitch.setTextColor(Color.BLACK);
-        cameraSwitch.setChecked(AppSettings.bool(this, AppSettings.CAMERA_ENABLED, false));
+        cameraSwitch.setChecked(AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true));
         cameraSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (checked && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                 cameraSwitch.setChecked(false);
@@ -217,6 +219,10 @@ public final class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar bar) { }
         });
         root.addView(scale);
+
+        Button resetPosition = button("Redefinir posição e tamanho do personagem");
+        resetPosition.setOnClickListener(v -> sendService(OverlayService.ACTION_RESET_POSITION));
+        root.addView(resetPosition);
 
         Button storage = button("Abrir pasta / permissões");
         storage.setOnClickListener(v -> ensureStorageAccess());
@@ -559,6 +565,20 @@ public final class MainActivity extends Activity {
         startServiceCompat(exit);
     }
 
+    private void requestStartupPermissions() {
+        List<String> missing = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.CAMERA);
+        }
+        if (!hasStoragePermission()) {
+            missing.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+            missing.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        }
+        if (!missing.isEmpty()) {
+            requestPermissions(missing.toArray(new String[0]), REQ_STARTUP);
+        }
+    }
+
     private void startOverlay() {
         if (selectedModelPath == null || selectedModelPath.isEmpty()) {
             Toast.makeText(this, "Selecione um modelo Live2D primeiro.", Toast.LENGTH_SHORT).show();
@@ -579,6 +599,10 @@ public final class MainActivity extends Activity {
         i.setAction(OverlayService.ACTION_START);
         i.putExtra(OverlayService.EXTRA_MODEL, selectedModelPath);
         startServiceCompat(i);
+        if (cameraSwitch != null && cameraSwitch.isChecked()
+                && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            sendBoolean(OverlayService.ACTION_CAMERA, true);
+        }
         status.setText("Inicializando modelo: " + new File(selectedModelPath).getName());
     }
 
@@ -762,10 +786,14 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
-        if (requestCode == REQ_STORAGE) {
+        if (requestCode == REQ_STORAGE || requestCode == REQ_STARTUP) {
             VtuberLog.initialize(this);
-            VtuberLog.i("MainActivity", "Storage permission granted=" + granted);
+            VtuberLog.i("MainActivity", "Startup/storage permissions returned; granted=" + granted);
             refreshModels();
+            if (requestCode == REQ_STARTUP && cameraSwitch != null
+                    && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                cameraSwitch.setChecked(AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true));
+            }
         }
         if (requestCode == REQ_CAMERA && granted) cameraSwitch.setChecked(true);
         if (requestCode == REQ_MIC && granted) micSwitch.setChecked(true);
