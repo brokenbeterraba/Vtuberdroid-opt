@@ -236,6 +236,9 @@ public final class OverlayService extends Service {
     private final AtomicLong inferenceFrameCount = new AtomicLong();
     private final AtomicLong droppedCameraFrameCount = new AtomicLong();
     private volatile long lastInferenceDurationMs;
+    private volatile long lastFrameConversionDurationMs;
+    private volatile int lastCameraFrameWidth, lastCameraFrameHeight;
+    private volatile int lastInferenceFrameWidth, lastInferenceFrameHeight;
     private long lastDiagnosticsWallMs;
     private long lastDiagnosticsCpuMs;
     private long lastDiagnosticsCameraFrames;
@@ -256,6 +259,9 @@ public final class OverlayService extends Service {
                     : 1000.0 * (cameraNow - lastDiagnosticsCameraFrames) / wallDelta;
             double inferenceFps = wallDelta <= 0L ? 0.0
                     : 1000.0 * (inferenceNow - lastDiagnosticsInferenceFrames) / wallDelta;
+            long cameraDelta = cameraNow - lastDiagnosticsCameraFrames;
+            long droppedDelta = droppedNow - lastDiagnosticsDroppedFrames;
+            double dropPercent = cameraDelta <= 0L ? 0.0 : 100.0 * droppedDelta / cameraDelta;
             lastDiagnosticsWallMs = wall;
             lastDiagnosticsCpuMs = cpu;
             lastDiagnosticsCameraFrames = cameraNow;
@@ -264,11 +270,13 @@ public final class OverlayService extends Service {
             Runtime runtime = Runtime.getRuntime();
             long javaUsed = runtime.totalMemory() - runtime.freeMemory();
             VtuberLog.i("RuntimeDiag", String.format(java.util.Locale.US,
-                    "pss=%dKB nativeHeap=%dMB javaHeap=%d/%dMB cpu=%.1f%% threads=%d cameraFrames=%d inferenceFrames=%d droppedFrames=%d cameraFPS=%.2f inferenceFPS=%.2f lastInference=%dms",
+                    "pss=%dKB nativeHeap=%dMB javaHeap=%d/%dMB cpu=%.1f%% threads=%d cameraFrames=%d inferenceFrames=%d droppedFrames=%d dropPercent=%.1f cameraFPS=%.2f inferenceFPS=%.2f cameraSize=%dx%d inferenceSize=%dx%d convert=%dms inference=%dms delegate=%s",
                     Debug.getPss(), Debug.getNativeHeapAllocatedSize() / (1024L * 1024L),
                     javaUsed / (1024L * 1024L), runtime.maxMemory() / (1024L * 1024L),
                     cpuPercent, Thread.activeCount(), cameraNow, inferenceNow, droppedNow,
-                    cameraFps, inferenceFps, lastInferenceDurationMs));
+                    dropPercent, cameraFps, inferenceFps, lastCameraFrameWidth, lastCameraFrameHeight,
+                    lastInferenceFrameWidth, lastInferenceFrameHeight, lastFrameConversionDurationMs,
+                    lastInferenceDurationMs, faceLandmarkerGpuActive ? "GPU" : "CPU"));
             diagnosticsHandler.postDelayed(this, 15000L);
         }
     };
@@ -1420,9 +1428,15 @@ public final class OverlayService extends Service {
                         image = null;
                         return;
                     }
-                    // Keep the camera stream at the user's selected resolution/FPS,
-                    // but feed MediaPipe a bounded 4:3 frame to reduce per-frame CPU cost.
+                    // Keep the camera stream at the selected size/FPS, but feed
+                    // MediaPipe a bounded 480x360 image. Measure conversion separately
+                    // from model inference so slow camera copies are not misdiagnosed
+                    // as a slow FaceLandmarker.
+                    lastCameraFrameWidth = image.getWidth();
+                    lastCameraFrameHeight = image.getHeight();
+                    long conversionStarted = SystemClock.elapsedRealtime();
                     bitmap = yuv420ToBitmap(image, 480, 360, frameBuffer);
+                    lastFrameConversionDurationMs = SystemClock.elapsedRealtime() - conversionStarted;
                     image.close();
                     image = null;
                     if (bitmap == null) {
