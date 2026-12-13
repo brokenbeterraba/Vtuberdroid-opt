@@ -15,6 +15,7 @@ void vtuber_engine_play_motion(const char* path);
 void vtuber_engine_stop_expressions();
 void vtuber_engine_stop_motions();
 void vtuber_engine_set_variant(const char* path, bool enabled);
+void vtuber_engine_set_cache_directory(const char* path);
 void vtuber_engine_set_face_tracking(bool enabled, float yaw, float pitch, float roll,
                                      float left_eye_open, float right_eye_open,
                                      float gaze_x, float gaze_y, float mouth_open,
@@ -143,6 +144,16 @@ Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetVariant(
     const char* value = env->GetStringUTFChars(path, nullptr);
     if (value == nullptr || env->ExceptionCheck()) return;
     vtuber_engine_set_variant(value, enabled == JNI_TRUE);
+    env->ReleaseStringUTFChars(path, value);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_brokenbeterraba_vtuberdroidopt_OverlayService_nativeSetCacheDirectory(
+    JNIEnv* env, jobject /* thiz */, jstring path) {
+    if (path == nullptr) return;
+    const char* value = env->GetStringUTFChars(path, nullptr);
+    if (value == nullptr || env->ExceptionCheck()) return;
+    vtuber_engine_set_cache_directory(value);
     env->ReleaseStringUTFChars(path, value);
 }
 
