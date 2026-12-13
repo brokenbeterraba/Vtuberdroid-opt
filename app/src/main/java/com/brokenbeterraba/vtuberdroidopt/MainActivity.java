@@ -60,6 +60,7 @@ public final class MainActivity extends Activity {
     private final android.os.Handler loadingHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private int loadingFrame;
     private boolean loadingCamera;
+    private String loadingDetail = "Preparando câmera e FaceTrack…";
     private final Runnable loadingAnimation = new Runnable() {
         @Override public void run() {
             if (!loadingCamera || status == null) return;
@@ -68,7 +69,8 @@ public final class MainActivity extends Activity {
             String lang = AppSettings.language(MainActivity.this);
             String label = "en".equals(lang) ? "Loading camera"
                     : "es".equals(lang) ? "Cargando cámara" : "Carregando câmera";
-            status.setText(label + "  " + stones[loadingFrame++ % stones.length]);
+            status.setText(label + "  " + stones[loadingFrame++ % stones.length]
+                    + "\n" + loadingDetail);
             loadingHandler.postDelayed(this, 280L);
         }
     };
@@ -95,7 +97,9 @@ public final class MainActivity extends Activity {
                 if (status == null) return;
                 String state = intent.getStringExtra("state");
                 String detail = intent.getStringExtra("detail");
-                if ("STARTING".equals(state) || "WAITING_FRAMES".equals(state)) {
+                if ("STARTING".equals(state) || "WAITING_FRAMES".equals(state)
+                        || "TRACKER_INITIALIZING".equals(state)) {
+                    loadingDetail = detail == null ? "Preparando FaceTrack…" : detail;
                     if (!loadingCamera) {
                         loadingCamera = true;
                         loadingFrame = 0;
