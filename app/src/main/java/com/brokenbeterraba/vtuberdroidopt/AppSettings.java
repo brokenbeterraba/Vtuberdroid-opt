@@ -79,12 +79,12 @@ public final class AppSettings {
         return integer(c, BLINK_LINK_ANGLE, 28);
     }
     public static float faceDetectionConfidence(Context c) {
-        return integer(c, FACE_DETECTION_CONFIDENCE, 50) / 100.0f;
+        return integer(c, FACE_DETECTION_CONFIDENCE, 40) / 100.0f;
     }
     public static float facePresenceConfidence(Context c) {
-        return integer(c, FACE_PRESENCE_CONFIDENCE, 50) / 100.0f;
+        return integer(c, FACE_PRESENCE_CONFIDENCE, 40) / 100.0f;
     }
     public static float faceTrackingConfidence(Context c) {
-        return integer(c, FACE_TRACKING_CONFIDENCE, 50) / 100.0f;
+        return integer(c, FACE_TRACKING_CONFIDENCE, 35) / 100.0f;
     }
 }
