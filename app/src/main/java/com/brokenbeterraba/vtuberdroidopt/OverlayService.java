@@ -68,6 +68,7 @@ public final class OverlayService extends Service {
     static final String ACTION_START = "vtuberdroid.START";
     static final String ACTION_STOP = "vtuberdroid.STOP";
     static final String ACTION_SCALE = "vtuberdroid.SCALE";
+    static final String ACTION_RESET_POSITION = "vtuberdroid.RESET_POSITION";
     static final String ACTION_TOUCH = "vtuberdroid.TOUCH";
     static final String ACTION_TOUCH_GAZE = "com.brokenbeterraba.vtuberdroidopt.TOUCH_GAZE";
     static final String ACTION_TOUCH_GAZE_ENABLED = "vtuberdroid.TOUCH_GAZE_ENABLED";
@@ -164,7 +165,7 @@ public final class OverlayService extends Service {
                                               float mouthForm, float browLeft, float browRight,
                                               float eyeSquintLeft, float eyeSquintRight,
                                               float cheekPuff, float smoothing);
-    private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb, int renderFps);
+    private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb, int renderFps, int physicsFps);
 
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
@@ -576,7 +577,19 @@ public final class OverlayService extends Service {
         } else if (ACTION_SCALE.equals(action)) {
             scale = Math.max(0.5f, Math.min(2.0f,
                     intent.getFloatExtra(EXTRA_SCALE, 1.0f)));
+            saveOverlayPlacement();
             updateOverlaySize();
+        } else if (ACTION_RESET_POSITION.equals(action)) {
+            scale = 1.0f;
+            if (windowParams != null) {
+                windowParams.x = dp(24);
+                windowParams.y = dp(120);
+                saveOverlayPlacement();
+                updateOverlaySize();
+            } else {
+                getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE).edit()
+                        .putInt("x", dp(24)).putInt("y", dp(120)).putFloat("scale", 1.0f).apply();
+            }
         } else if (ACTION_TOUCH.equals(action)) {
             touchThrough = intent.getBooleanExtra(EXTRA_ENABLED, false);
             updateTouchFlags();
@@ -633,7 +646,7 @@ public final class OverlayService extends Service {
             if (nativeLoaded) {
                 int newTextureSide = AppSettings.textureSide(this);
                 int newTextureBudget = AppSettings.textureBudget(this);
-                nativeSetTextureConfig(newTextureSide, newTextureBudget, AppSettings.renderFps(this));
+                nativeSetTextureConfig(newTextureSide, newTextureBudget, AppSettings.renderFps(this), AppSettings.physicsFps(this));
                 boolean texturesChanged = newTextureSide != appliedTextureSide
                         || newTextureBudget != appliedTextureBudgetMb;
                 // Camera/FPS/sensitivity changes do not require tearing down Live2D.
@@ -704,7 +717,8 @@ public final class OverlayService extends Service {
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
         int viewFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
         if (touchThrough) viewFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
 
         boolean initialLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
@@ -713,8 +727,10 @@ public final class OverlayService extends Service {
                 Math.max(dp(140), (int) (dp(initialLandscape ? 220 : 260) * scale)),
                 type, viewFlags, PixelFormat.TRANSLUCENT);
         windowParams.gravity = Gravity.TOP | Gravity.START;
-        windowParams.x = dp(24);
-        windowParams.y = dp(120);
+        android.content.SharedPreferences placement = getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE);
+        scale = placement.getFloat("scale", scale);
+        windowParams.x = placement.getInt("x", dp(24));
+        windowParams.y = placement.getInt("y", dp(120));
 
         try {
             windowManager.addView(surfaceView, windowParams);
@@ -757,7 +773,7 @@ public final class OverlayService extends Service {
         if (nativeLoaded) {
             appliedTextureSide = AppSettings.textureSide(this);
             appliedTextureBudgetMb = AppSettings.textureBudget(this);
-            nativeSetTextureConfig(appliedTextureSide, appliedTextureBudgetMb, AppSettings.renderFps(this));
+            nativeSetTextureConfig(appliedTextureSide, appliedTextureBudgetMb, AppSettings.renderFps(this), AppSettings.physicsFps(this));
         }
         renderThread = new Thread(() -> {
             VtuberLog.i("Renderer", "Starting OpenGL ES renderer for " + modelPath
@@ -818,9 +834,22 @@ public final class OverlayService extends Service {
                 try { windowManager.updateViewLayout(surfaceView, windowParams); }
                 catch (RuntimeException ignored) { }
                 return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                saveOverlayPlacement();
+                return true;
             default:
                 return true;
         }
+    }
+
+    private void saveOverlayPlacement() {
+        if (windowParams == null) return;
+        getSharedPreferences("vtuberdroid_overlay", MODE_PRIVATE).edit()
+                .putInt("x", windowParams.x)
+                .putInt("y", windowParams.y)
+                .putFloat("scale", scale)
+                .apply();
     }
 
     private void updateTouchFlags() {
@@ -1023,8 +1052,8 @@ public final class OverlayService extends Service {
                 stopCameraCaptureForGeneration(token);
                 return;
             }
-            final int wantedWidth = Math.min(640, AppSettings.cameraWidth(this));
-            final int wantedHeight = Math.min(480, AppSettings.cameraHeight(this));
+            final int wantedWidth = AppSettings.cameraWidth(this);
+            final int wantedHeight = AppSettings.cameraHeight(this);
             final double targetAspect = (double) wantedWidth / wantedHeight;
             final double targetArea = (double) wantedWidth * wantedHeight;
             final Size chosen = Collections.min(Arrays.asList(sizes), Comparator.comparingDouble(size -> {
@@ -1038,14 +1067,15 @@ public final class OverlayService extends Service {
             }));
             Integer sensor = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
             cameraSensorOrientation = sensor == null ? 0 : sensor;
+            final Range<Integer> selectedFpsRange = chooseFps(characteristics, map, chosen);
             VtuberLog.i("Camera", "Selected " + wantedFacing + " camera " + cameraId + " stream "
                     + chosen.getWidth() + "x" + chosen.getHeight()
-                    + ", target FPS=" + AppSettings.cameraFps(this)
-                    + ", AE range=" + chooseFps(characteristics));
+                    + ", requested FPS=" + AppSettings.cameraFps(this)
+                    + ", effective AE range=" + selectedFpsRange);
 
             final ImageReader reader = ImageReader.newInstance(
                     chosen.getWidth(), chosen.getHeight(),
-                    android.graphics.ImageFormat.YUV_420_888, 3);
+                    android.graphics.ImageFormat.YUV_420_888, 2);
             imageReader = reader;
             final AtomicBoolean faceFrameInFlight = new AtomicBoolean(false);
             FaceLandmarker.FaceLandmarkerOptions faceOptions =
@@ -1117,27 +1147,13 @@ public final class OverlayService extends Service {
                         image = null;
                         return;
                     }
-                    bitmap = yuv420ToBitmap(image);
+                    bitmap = yuv420ToBitmap(image, 640, 480);
                     image.close();
                     image = null;
                     if (bitmap == null) {
                         faceFrameInFlight.set(false);
                         return;
                     }
-                    // Some older cameras expose only a 1280x720 YUV stream even
-                    // when a smaller target was requested. Downscale before inference.
-                    if (bitmap.getWidth() > 640 || bitmap.getHeight() > 480) {
-                        float scale = Math.min(640.0f / bitmap.getWidth(),
-                                480.0f / bitmap.getHeight());
-                        Bitmap scaled = Bitmap.createScaledBitmap(bitmap,
-                                Math.max(1, Math.round(bitmap.getWidth() * scale)),
-                                Math.max(1, Math.round(bitmap.getHeight() * scale)), true);
-                        if (scaled != bitmap) {
-                            bitmap.recycle();
-                            bitmap = scaled;
-                        }
-                    }
-
                     int rotation = getCameraRotationDegrees(characteristics);
                     if (rotation != 0) {
                         Bitmap rotated = rotateBitmap(bitmap, rotation);
@@ -1221,7 +1237,7 @@ public final class OverlayService extends Service {
                                             request.set(CaptureRequest.CONTROL_MODE,
                                                     CaptureRequest.CONTROL_MODE_AUTO);
                                             request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                                                    chooseFps(characteristics));
+                                                    selectedFpsRange);
                                             session.setRepeatingRequest(request.build(), null, ownerHandler);
                                             VtuberLog.i("Camera", "Low-resolution camera capture is running");
                                             publishCameraStatus("WAITING_FRAMES", "Sessão configurada; aguardando os primeiros quadros da câmera.");
@@ -1287,20 +1303,30 @@ public final class OverlayService extends Service {
         });
     }
 
-    private Range<Integer> chooseFps(CameraCharacteristics c) {
+    private Range<Integer> chooseFps(CameraCharacteristics c,
+                                     android.hardware.camera2.params.StreamConfigurationMap map,
+                                     Size size) {
         int requested = AppSettings.cameraFps(this);
+        long minFrameDuration = map.getOutputMinFrameDuration(
+                android.graphics.ImageFormat.YUV_420_888, size);
+        int sizeLimit = minFrameDuration > 0L
+                ? Math.max(1, (int) (1_000_000_000L / minFrameDuration)) : 60;
+        int effectiveTarget = Math.min(requested, sizeLimit);
         Range<Integer>[] ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-        if (ranges == null || ranges.length == 0) return new Range<>(15, 15);
+        if (ranges == null || ranges.length == 0) return new Range<>(15, Math.min(30, effectiveTarget));
         Range<Integer> best = ranges[0];
         int bestScore = Integer.MAX_VALUE;
         for (Range<Integer> range : ranges) {
             int score;
-            if (range.getLower() == requested && range.getUpper() == requested) {
-                score = 0; // Prefer a fixed exact rate when the camera advertises it.
-            } else if (range.getUpper() <= requested) {
-                score = 10 + requested - range.getUpper();
+            if (range.getLower() == effectiveTarget && range.getUpper() == effectiveTarget) {
+                score = 0;
+            } else if (range.getLower() <= effectiveTarget && range.getUpper() >= effectiveTarget) {
+                score = 10 + (range.getUpper() - effectiveTarget)
+                        + (effectiveTarget - range.getLower()) / 4;
+            } else if (range.getUpper() <= effectiveTarget) {
+                score = 100 + effectiveTarget - range.getUpper();
             } else {
-                score = 100 + range.getUpper() - requested;
+                score = 200 + range.getLower() - effectiveTarget;
             }
             if (score < bestScore) { bestScore = score; best = range; }
         }
@@ -1332,7 +1358,7 @@ public final class OverlayService extends Service {
                 || result.faceBlendshapes().isEmpty()
                 || result.faceBlendshapes().get().isEmpty()) {
             if (lastFaceTimestamp == 0L || now - lastFaceTimestamp > 850L) {
-                updateNativeFaceTracking(false, 0, 0, 0, 1, 1,
+                updateNativeFaceTracking(false, 0, 0, 0, 0, 0,
                         0, 0, 0, 0, 0, 0, 0, 0, 0, AppSettings.smoothing(this));
                 String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
                 if ("lost".equals(profile)
@@ -1406,13 +1432,14 @@ public final class OverlayService extends Service {
         lastFaceResultTimestamp = SystemClock.elapsedRealtime();
 
         float headGain = AppSettings.headSensitivity(this);
+        float pitchGain = AppSettings.pitchSensitivity(this);
         float gazeGain = AppSettings.gazeSensitivity(this);
         float blinkGain = AppSettings.blinkSensitivity(this);
         float mouthGain = AppSettings.mouthSensitivity(this);
         float expressionGain = AppSettings.expressionSensitivity(this);
 
         yaw = clamp((yaw - faceBaseYaw) * headGain, -60.0f, 60.0f);
-        pitch = clamp((pitch - faceBasePitch) * headGain, -60.0f, 60.0f);
+        pitch = clamp((pitch - faceBasePitch) * pitchGain, -60.0f, 60.0f);
         roll = AppSettings.bool(this, AppSettings.HEAD_ROLL_ENABLED, true)
                 ? clamp((roll - faceBaseRoll) * headGain, -60.0f, 60.0f) : 0.0f;
 
@@ -1561,11 +1588,16 @@ public final class OverlayService extends Service {
         return value == null || !Float.isFinite(value) ? 0.0f : clamp(value, 0.0f, 1.0f);
     }
 
-    private Bitmap yuv420ToBitmap(Image image) {
-        int width = image.getWidth();
-        int height = image.getHeight();
+    private Bitmap yuv420ToBitmap(Image image, int maxWidth, int maxHeight) {
+        int sourceWidth = image.getWidth();
+        int sourceHeight = image.getHeight();
         Image.Plane[] planes = image.getPlanes();
         if (planes == null || planes.length < 3) return null;
+
+        float scale = Math.min(1.0f, Math.min(
+                (float) maxWidth / sourceWidth, (float) maxHeight / sourceHeight));
+        int width = Math.max(1, Math.round(sourceWidth * scale));
+        int height = Math.max(1, Math.round(sourceHeight * scale));
         ByteBuffer yBuffer = planes[0].getBuffer();
         ByteBuffer uBuffer = planes[1].getBuffer();
         ByteBuffer vBuffer = planes[2].getBuffer();
@@ -1574,23 +1606,30 @@ public final class OverlayService extends Service {
         int yStride = planes[0].getRowStride();
         int uvStride = planes[1].getRowStride();
         int uvPixelStride = planes[1].getPixelStride();
+        int vStride = planes[2].getRowStride();
+        int vPixelStride = planes[2].getPixelStride();
         int[] pixels = new int[width * height];
+
+        // Sample the YUV planes directly at inference resolution. This avoids
+        // allocating a full 4K ARGB bitmap just to downscale it immediately.
         for (int row = 0; row < height; row++) {
-            int yRow = yBase + row * yStride;
-            int uvRow = uBase + (row >> 1) * uvStride;
-            int vvRow = vBase + (row >> 1) * planes[2].getRowStride();
+            int sourceY = Math.min(sourceHeight - 1, row * sourceHeight / height);
+            int yRow = yBase + sourceY * yStride;
+            int uvRow = uBase + (sourceY >> 1) * uvStride;
+            int vvRow = vBase + (sourceY >> 1) * vStride;
             for (int col = 0; col < width; col++) {
-                int yi = yRow + col;
-                int ui = uvRow + (col >> 1) * uvPixelStride;
-                int vi = vvRow + (col >> 1) * planes[2].getPixelStride();
+                int sourceX = Math.min(sourceWidth - 1, col * sourceWidth / width);
+                int yi = yRow + sourceX;
+                int ui = uvRow + (sourceX >> 1) * uvPixelStride;
+                int vi = vvRow + (sourceX >> 1) * vPixelStride;
                 if (yi >= yLimit || ui >= uLimit || vi >= vLimit) return null;
                 int y = yBuffer.get(yi) & 0xff;
                 int u = (uBuffer.get(ui) & 0xff) - 128;
                 int v = (vBuffer.get(vi) & 0xff) - 128;
-                int c = Math.max(0, y - 16);
-                int red = clamp255((298 * c + 409 * v + 128) >> 8);
-                int green = clamp255((298 * c - 100 * u - 208 * v + 128) >> 8);
-                int blue = clamp255((298 * c + 516 * u + 128) >> 8);
+                int luminance = Math.max(0, y - 16);
+                int red = clamp255((298 * luminance + 409 * v + 128) >> 8);
+                int green = clamp255((298 * luminance - 100 * u - 208 * v + 128) >> 8);
+                int blue = clamp255((298 * luminance + 516 * u + 128) >> 8);
                 pixels[row * width + col] = 0xff000000 | (red << 16) | (green << 8) | blue;
             }
         }
@@ -1669,7 +1708,7 @@ public final class OverlayService extends Service {
         faceThread = null;
         faceHandler = null;
 
-        updateNativeFaceTracking(false, 0, 0, 0, 1, 1,
+        updateNativeFaceTracking(false, 0, 0, 0, 0, 0,
                 0, 0, 0, 0, 0, 0, 0, 0, 0, AppSettings.smoothing(this));
         // Pose/expression state is reset by the next inference worker after
         // this worker has been joined; do not race an in-flight result here.
@@ -1782,7 +1821,7 @@ public final class OverlayService extends Service {
     /** Must be called while holding faceTrackingLock. */
     private void publishFaceTrackingLocked() {
         if (!nativeLoaded) return;
-        boolean enabled = lastFaceTrackingEnabled || touchGazeEnabled;
+        boolean enabled = lastFaceTrackingEnabled;
         float gazeX = touchGazeEnabled ? touchGazeX : lastFaceGazeX;
         float gazeY = touchGazeEnabled ? touchGazeY : lastFaceGazeY;
         nativeSetFaceTracking(enabled, lastYaw, lastPitch, lastRoll,
