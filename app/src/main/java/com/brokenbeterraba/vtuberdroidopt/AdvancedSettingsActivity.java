@@ -138,6 +138,19 @@ public final class AdvancedSettingsActivity extends Activity {
             Toast.makeText(this, "Logs em: " + VtuberLog.getLogDirectoryPath(), Toast.LENGTH_LONG).show();
         });
         root.addView(exportLogs);
+        CheckBox touchGaze = new CheckBox(this);
+        touchGaze.setText("Olhar acompanha onde toco na tela (ADB opcional)");
+        touchGaze.setTextColor(ThemeHelper.secondaryText(this));
+        android.content.SharedPreferences touchPreferences = getSharedPreferences("vtuberdroid_touch", MODE_PRIVATE);
+        touchGaze.setChecked(touchPreferences.getBoolean("gaze_enabled", false));
+        root.addView(touchGaze);
+
+        CheckBox logsEnabled = new CheckBox(this);
+        logsEnabled.setText("Ativar gravação persistente de logs e diagnósticos");
+        logsEnabled.setTextColor(ThemeHelper.secondaryText(this));
+        logsEnabled.setChecked(prefs.getBoolean("logs_enabled", true));
+        root.addView(logsEnabled);
+
         Button save = new Button(this);
         save.setText(AppSettings.text(this, "Salvar configurações"));
         ThemeHelper.styleButton(this, save);
@@ -145,7 +158,13 @@ public final class AdvancedSettingsActivity extends Activity {
             prefs.edit().putBoolean(AppSettings.AUTO_RECENTER_LOST, recenter.isChecked())
                     .putBoolean(AppSettings.HEAD_ROLL_ENABLED, headRoll.isChecked())
                     .putBoolean(AppSettings.LINK_BLINK_WHEN_TURNED, linkBlink.isChecked())
+                    .putBoolean("logs_enabled", logsEnabled.isChecked())
                     .apply();
+            touchPreferences.edit().putBoolean("gaze_enabled", touchGaze.isChecked()).apply();
+            Intent gazeIntent = new Intent(OverlayService.ACTION_TOUCH_GAZE_ENABLED);
+            gazeIntent.setPackage(getPackageName());
+            gazeIntent.putExtra(OverlayService.EXTRA_ENABLED, touchGaze.isChecked());
+            sendBroadcast(gazeIntent);
             Intent update = new Intent(this, OverlayService.class);
             update.setAction(OverlayService.ACTION_CONFIG);
             startServiceCompat(update);
