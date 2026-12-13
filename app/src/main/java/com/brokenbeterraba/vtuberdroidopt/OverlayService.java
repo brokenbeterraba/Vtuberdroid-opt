@@ -39,6 +39,7 @@ import android.util.Range;
 import android.util.Size;
 import android.util.Log;
 import com.google.mediapipe.framework.image.BitmapImageBuilder;
+import com.google.mediapipe.framework.image.MediaImageBuilder;
 import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.components.containers.Category;
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
@@ -1368,10 +1369,27 @@ public final class OverlayService extends Service {
                     + ", requested FPS=" + (AppSettings.cameraFps(this) <= 0 ? "ORIGINAL" : AppSettings.cameraFps(this))
                     + ", effective AE range=" + selectedFpsRange);
 
+            // Prefer a camera-provided RGBA stream at the exact selected size.
+            // This lets MediaPipe wrap the camera Image directly, skipping CPU YUV conversion.
+            Size[] rgbaSizes = map.getOutputSizes(android.graphics.ImageFormat.FLEX_RGBA_8888);
+            boolean exactRgbaSize = false;
+            if (rgbaSizes != null) {
+                for (Size rgbaSize : rgbaSizes) {
+                    if (rgbaSize.getWidth() == chosen.getWidth()
+                            && rgbaSize.getHeight() == chosen.getHeight()) {
+                        exactRgbaSize = true;
+                        break;
+                    }
+                }
+            }
+            final int cameraImageFormat = exactRgbaSize
+                    ? android.graphics.ImageFormat.FLEX_RGBA_8888
+                    : android.graphics.ImageFormat.YUV_420_888;
             final ImageReader reader = ImageReader.newInstance(
-                    chosen.getWidth(), chosen.getHeight(),
-                    android.graphics.ImageFormat.YUV_420_888, 2);
+                    chosen.getWidth(), chosen.getHeight(), cameraImageFormat, 2);
             imageReader = reader;
+            VtuberLog.i("Camera", "Frame input format="
+                    + (exactRgbaSize ? "RGBA direct MediaImage" : "YUV conversion fallback"));
             final AtomicBoolean faceFrameInFlight = new AtomicBoolean(false);
             final CameraFrameBuffer frameBuffer = new CameraFrameBuffer();
             // Prefer GPU inference where supported, but keep a CPU options set
@@ -1445,21 +1463,31 @@ public final class OverlayService extends Service {
                         image = null;
                         return;
                     }
-                    // Preserve the selected camera stream resolution all the way into
-                    // MediaPipe; no hidden 480x360 downscale is applied.
+                    // Use the camera RGBA buffer directly when available. YUV-only
+                    // camera HALs keep the old conversion path as a compatibility fallback.
                     lastCameraFrameWidth = image.getWidth();
                     lastCameraFrameHeight = image.getHeight();
-                    long conversionStarted = SystemClock.elapsedRealtime();
-                    bitmap = yuv420ToBitmap(image, image.getWidth(), image.getHeight(), frameBuffer);
-                    lastFrameConversionDurationMs = SystemClock.elapsedRealtime() - conversionStarted;
-                    image.close();
-                    image = null;
-                    if (bitmap == null) {
-                        faceFrameInFlight.set(false);
-                        return;
+                    final boolean directRgba = image.getFormat()
+                            == android.graphics.ImageFormat.FLEX_RGBA_8888;
+                    final Image directImage;
+                    if (directRgba) {
+                        directImage = image;
+                        image = null; // inference worker owns this camera buffer now
+                        lastFrameConversionDurationMs = 0L;
+                    } else {
+                        long conversionStarted = SystemClock.elapsedRealtime();
+                        bitmap = yuv420ToBitmap(image, image.getWidth(), image.getHeight(), frameBuffer);
+                        lastFrameConversionDurationMs = SystemClock.elapsedRealtime() - conversionStarted;
+                        image.close();
+                        image = null;
+                        if (bitmap == null) {
+                            faceFrameInFlight.set(false);
+                            return;
+                        }
+                        FaceTrackDiagnostics.publishFrame(bitmap, getCameraRotationDegrees(characteristics));
+                        directImage = null;
                     }
                     final int frameRotation = getCameraRotationDegrees(characteristics);
-                    FaceTrackDiagnostics.publishFrame(bitmap, frameRotation);
                     final Bitmap frameBitmap = bitmap;
                     bitmap = null;
                     if (!isCameraGenerationCurrent(token, ownerThread, reader)) {
@@ -1480,9 +1508,13 @@ public final class OverlayService extends Service {
                             }
                             FaceLandmarker detector = faceLandmarker;
                             if (detector == null) return;
-                            lastInferenceFrameWidth = frameBitmap.getWidth();
-                            lastInferenceFrameHeight = frameBitmap.getHeight();
-                            mpImage = new BitmapImageBuilder(frameBitmap).build();
+                            lastInferenceFrameWidth = directImage != null
+                                    ? directImage.getWidth() : frameBitmap.getWidth();
+                            lastInferenceFrameHeight = directImage != null
+                                    ? directImage.getHeight() : frameBitmap.getHeight();
+                            mpImage = directImage != null
+                                    ? new MediaImageBuilder(directImage).build()
+                                    : new BitmapImageBuilder(frameBitmap).build();
                             ImageProcessingOptions processingOptions = ImageProcessingOptions.builder()
                                     .setRotationDegrees(frameRotation)
                                     .build();
@@ -1523,13 +1555,19 @@ public final class OverlayService extends Service {
                             if (mpImage != null) {
                                 try { mpImage.close(); } catch (Throwable ignored) { }
                             }
+                            // Keep the camera Image alive until synchronous VIDEO inference ends.
+                            if (directImage != null) {
+                                try { directImage.close(); } catch (Throwable ignored) { }
+                            }
                             // MPImage may recycle its backing Bitmap on close.
-                            // Recycle it ourselves only when ownership was not transferred.
                             recycleCameraFrame(frameBitmap);
                             if (cameraGeneration == token) faceFrameInFlight.set(false);
                         }
                     });
                     if (!posted) {
+                        if (directImage != null) {
+                            try { directImage.close(); } catch (Throwable ignored) { }
+                        }
                         recycleCameraFrame(frameBitmap);
                         faceFrameInFlight.set(false);
                         VtuberLog.w("FaceTrack", "Inference worker rejected a camera frame");
