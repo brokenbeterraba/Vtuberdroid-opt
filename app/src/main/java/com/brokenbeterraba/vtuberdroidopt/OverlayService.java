@@ -225,7 +225,7 @@ public final class OverlayService extends Service {
     private volatile long lastFaceResultTimestamp;
     private volatile long lastInferenceCompletedTimestamp;
     private volatile long faceTrackerStartupTimestampMs;
-    private static final long FACE_TRACKER_STARTUP_GRACE_MS = 30_000L;
+    private static final long FACE_TRACKER_STARTUP_GRACE_MS = 60_000L;
     private volatile String faceLandmarkerInitError;
     private volatile boolean cameraDesiredEnabled;
     private volatile boolean cameraRestartPending;
