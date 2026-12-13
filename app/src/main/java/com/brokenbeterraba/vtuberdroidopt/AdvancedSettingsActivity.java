@@ -40,7 +40,7 @@ public final class AdvancedSettingsActivity extends Activity {
         title.setTextSize(23);
         title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
-        addNote(root, "A resolução e o FPS originais usam o maior fluxo em tempo real oferecido pela câmera. O rastreador recebe a imagem na mesma resolução selecionada.");
+        addNote(root, "A opção original prioriza o formato normal de vídeo da câmera, evitando fluxos quadrados de alta resolução. O FaceTrack exige Android 9 (API 28); em Android 5–8 a instalação é experimental e o rastreamento pode não iniciar.");
         addSpinner(root, "Idioma do aplicativo", new String[]{"Automático (idioma do sistema)", "Português", "English", "Español"},
                 AppSettings.APP_LANGUAGE, new String[]{"system","pt","en","es"}, "system");
 
@@ -105,9 +105,42 @@ public final class AdvancedSettingsActivity extends Activity {
         recenter.setChecked(AppSettings.bool(this, AppSettings.AUTO_RECENTER_LOST, true));
         root.addView(recenter);
 
+        addNote(root, "Ferramentas de diagnóstico");
+        Button preview = new Button(this);
+        preview.setText("Pré-visualização e pontos do FaceTrack");
+        ThemeHelper.styleButton(this, preview);
+        preview.setOnClickListener(v -> {
+            if (android.os.Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 701);
+                Toast.makeText(this, "Conceda a câmera e abra o diagnóstico novamente.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            Intent camera = new Intent(this, OverlayService.class);
+            camera.setAction(OverlayService.ACTION_CAMERA);
+            camera.putExtra(OverlayService.EXTRA_ENABLED, true);
+            startServiceCompat(camera);
+            startActivity(new Intent(this, FaceTrackDiagnosticsActivity.class));
+        });
+        root.addView(preview);
+
+        Button adbTools = new Button(this);
+        adbTools.setText("Depuração ADB / olhar por toque");
+        ThemeHelper.styleButton(this, adbTools);
+        adbTools.setOnClickListener(v -> startActivity(new Intent(this, TouchDebugActivity.class)));
+        root.addView(adbTools);
+
+        Button exportLogs = new Button(this);
+        exportLogs.setText("Salvar diagnóstico e logs");
+        ThemeHelper.styleButton(this, exportLogs);
+        exportLogs.setOnClickListener(v -> {
+            VtuberLog.i("AdvancedSettings", "User requested diagnostic export");
+            VtuberLog.captureLogcatAsync("manual-export");
+            Toast.makeText(this, "Logs em: " + VtuberLog.getLogDirectoryPath(), Toast.LENGTH_LONG).show();
+        });
+        root.addView(exportLogs);
         Button save = new Button(this);
         save.setText(AppSettings.text(this, "Salvar configurações"));
-        save.setAllCaps(false);
+        ThemeHelper.styleButton(this, save);
         save.setOnClickListener(v -> {
             prefs.edit().putBoolean(AppSettings.AUTO_RECENTER_LOST, recenter.isChecked())
                     .putBoolean(AppSettings.HEAD_ROLL_ENABLED, headRoll.isChecked())
