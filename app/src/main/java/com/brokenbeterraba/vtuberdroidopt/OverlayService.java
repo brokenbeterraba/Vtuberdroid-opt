@@ -2012,20 +2012,16 @@ public final class OverlayService extends Service {
 
         float jaw = expressionScore(blend, "jawOpen");
         float funnel = expressionScore(blend, "mouthFunnel");
-        int orientedWidth = lastInferenceFrameWidth;
-        int orientedHeight = lastInferenceFrameHeight;
-        if (frameRotation == 90 || frameRotation == 270) {
-            int swap = orientedWidth;
-            orientedWidth = orientedHeight;
-            orientedHeight = swap;
-        }
+        // Face Landmarker maps its landmark results back to the unrotated
+        // input-frame coordinate system. Use the actual Bitmap dimensions here;
+        // do not swap them when ImageProcessingOptions rotates the model input.
         float mouthLandmarkOpen = landmarks.size() > 291
                 ? FaceExpressionMath.mouthOpenFromLandmarks(
                         landmarks.get(13).x(), landmarks.get(13).y(),
                         landmarks.get(14).x(), landmarks.get(14).y(),
                         landmarks.get(61).x(), landmarks.get(61).y(),
                         landmarks.get(291).x(), landmarks.get(291).y(),
-                        orientedWidth, orientedHeight)
+                        lastInferenceFrameWidth, lastInferenceFrameHeight)
                 : 0.0f;
         float blendshapeMouthOpen = Math.max(jaw, funnel * 0.60f);
         float mouthOpen = clamp(Math.max(blendshapeMouthOpen, mouthLandmarkOpen)
