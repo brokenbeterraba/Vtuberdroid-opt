@@ -48,8 +48,22 @@ public final class AdvancedSettingsActivity extends Activity {
                 AppSettings.APP_THEME, new String[]{"system","light","dark"}, "system");
         addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
-        addSpinner(root, "Resolução da câmera", new String[]{"Resolução original", "160 × 120", "320 × 240", "640 × 480", "1280 × 720 (720p)", "1920 × 1080 (1080p)", "3840 × 2160 (4K)"},
-                AppSettings.CAMERA_SIZE, new String[]{"original","160x120","320x240","640x480","1280x720","1920x1080","3840x2160"}, "original");
+        String detectedCameraSize = AppSettings.string(this, AppSettings.CAMERA_SIZE, "original");
+        String[] cameraSizeLabels = new String[]{"Resolução original", "160 × 120", "320 × 240", "640 × 480",
+                "1280 × 720 (720p)", "1920 × 1080 (1080p)", "2560 × 1440 (2K)", "3840 × 2160 (4K)"};
+        String[] cameraSizeValues = new String[]{"original","160x120","320x240","640x480",
+                "1280x720","1920x1080","2560x1440","3840x2160"};
+        boolean customDetectedSize = !detectedCameraSize.equals("original")
+                && !java.util.Arrays.asList(cameraSizeValues).contains(detectedCameraSize);
+        if (customDetectedSize) {
+            cameraSizeLabels = new String[]{"Detectada automaticamente (" + detectedCameraSize.replace('x', '×') + ")",
+                    "Resolução original", "160 × 120", "320 × 240", "640 × 480",
+                    "1280 × 720 (720p)", "1920 × 1080 (1080p)", "2560 × 1440 (2K)", "3840 × 2160 (4K)"};
+            cameraSizeValues = new String[]{detectedCameraSize,"original","160x120","320x240","640x480",
+                    "1280x720","1920x1080","2560x1440","3840x2160"};
+        }
+        addSpinner(root, "Resolução da câmera", cameraSizeLabels,
+                AppSettings.CAMERA_SIZE, cameraSizeValues, "original");
         addSpinner(root, "FPS da câmera", new String[]{"FPS original", "12 FPS", "15 FPS", "24 FPS", "30 FPS", "40 FPS", "50 FPS", "60 FPS"},
                 AppSettings.CAMERA_FPS, new String[]{"0","12","15","24","30","40","50","60"}, "0");
         addSpinner(root, "FPS do renderizador Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
