@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.content.res.ColorStateList;
+import android.widget.Button;
 
 /** Theme selection that also works on Android versions without system dark mode UI. */
 public final class ThemeHelper {
@@ -37,6 +39,18 @@ public final class ThemeHelper {
 
     public static int secondaryText(Context context) {
         return isDark(context) ? Color.rgb(204, 194, 220) : Color.rgb(84, 77, 91);
+    }
+
+    public static int accent(Context context) {
+        return isDark(context) ? Color.rgb(222, 79, 151) : Color.rgb(199, 55, 126);
+    }
+
+    public static void styleButton(Context context, Button button) {
+        button.setTextColor(Color.WHITE);
+        button.setAllCaps(false);
+        button.setBackgroundTintList(ColorStateList.valueOf(accent(context)));
+        button.setPadding(button.getPaddingLeft(), button.getPaddingTop() + 2,
+                button.getPaddingRight(), button.getPaddingBottom() + 2);
     }
 
     public static int mutedText(Context context) {
