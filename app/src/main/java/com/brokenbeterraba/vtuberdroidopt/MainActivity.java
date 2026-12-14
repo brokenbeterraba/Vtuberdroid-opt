@@ -116,8 +116,8 @@ public final class MainActivity extends Activity {
         if ("battery".equals(current)) selected[0] = 0;
         else if ("quality".equals(current)) selected[0] = 2;
 
-        new AlertDialog.Builder(this)
-                .setTitle("Configuração inicial — escolha um perfil")
+        AlertDialog profileDialog = new AlertDialog.Builder(this)
+                .setTitle(AppSettings.text(this, "Configuração inicial — escolha um perfil"))
                 .setSingleChoiceItems(descriptions, selected[0],
                         (dialog, which) -> selected[0] = which)
                 .setCancelable(false)
@@ -126,7 +126,16 @@ public final class MainActivity extends Activity {
                             : selected[0] == 2 ? "quality" : "performance";
                     detectCameraResolution(profile);
                 })
-                .show();
+                .create();
+        profileDialog.setOnShowListener(dialog -> {
+            android.view.Window window = profileDialog.getWindow();
+            if (window != null) {
+                int screenHeight = getResources().getDisplayMetrics().heightPixels;
+                window.setLayout((int)(getResources().getDisplayMetrics().widthPixels * 0.92f),
+                        (int)(screenHeight * 0.78f));
+            }
+        });
+        profileDialog.show();
     }
 
     private void detectCameraResolution(String profile) {
