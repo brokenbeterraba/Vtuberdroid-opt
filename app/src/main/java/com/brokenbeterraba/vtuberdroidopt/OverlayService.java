@@ -263,6 +263,12 @@ public final class OverlayService extends Service {
     private String lastCameraStatusLogged;
     private String lastCameraStatusBroadcast;
     private long lastCameraStatusBroadcastAtMs;
+    // A short startup-local sample avoids waiting for the 30-second diagnostics
+    // interval before deciding whether FaceTrack is actually keeping up.
+    private long lastHealthSampleAtMs;
+    private long lastHealthInferenceFrames;
+    private volatile double healthInferenceFps;
+    private volatile boolean healthSampleReady;
     private final Runnable runtimeDiagnostics = new Runnable() {
         @Override public void run() {
             long wall = SystemClock.elapsedRealtime();
@@ -306,6 +312,18 @@ public final class OverlayService extends Service {
         @Override public void run() {
             if (cameraThread == null && cameraDevice == null && cameraSession == null) return;
             long now = SystemClock.elapsedRealtime();
+            long inferenceNow = inferenceFrameCount.get();
+            if (lastHealthSampleAtMs == 0L) {
+                lastHealthSampleAtMs = now;
+                lastHealthInferenceFrames = inferenceNow;
+                healthSampleReady = false;
+            } else if (now > lastHealthSampleAtMs) {
+                healthInferenceFps = 1000.0 * (inferenceNow - lastHealthInferenceFrames)
+                        / (now - lastHealthSampleAtMs);
+                lastHealthSampleAtMs = now;
+                lastHealthInferenceFrames = inferenceNow;
+                healthSampleReady = true;
+            }
             long frameAge = lastCameraFrameTimestamp == 0L ? Long.MAX_VALUE : now - lastCameraFrameTimestamp;
             long faceAge = lastFaceResultTimestamp == 0L ? Long.MAX_VALUE : now - lastFaceResultTimestamp;
             long inferenceAge = lastInferenceCompletedTimestamp == 0L
@@ -331,15 +349,27 @@ public final class OverlayService extends Service {
             } else if (faceAge > 4000L) {
                 publishCameraStatus("NO_FACE", "Inferência ativa; nenhum rosto reconhecido. Ajuste luz e enquadramento.");
                 cameraRecoveryAttempts = 0;
-            } else if (measuredInferenceFps < 8.0) {
+            } else if (!healthSampleReady) {
+                publishCameraStatus("TRACKER_INITIALIZING",
+                        "FaceTrack está processando; medindo a taxa real de inferência para confirmar estabilidade.");
+            } else if (!faceBaselineReady) {
+                publishCameraStatus("CALIBRATING",
+                        "FaceTrack detectou um rosto; concluindo a calibração neutra antes de liberar o personagem.");
+            } else if (!nativeLoaded || !overlayAdded || renderThread == null || !renderThread.isAlive()) {
+                publishCameraStatus("RENDER_INITIALIZING",
+                        "Câmera e FaceTrack estão prontos; aguardando o motor Live2D e a janela flutuante.");
+            } else if (healthInferenceFps < 8.0) {
+                // Low-end phones may deliver a valid, continuous face stream below
+                // 8 FPS. It is degraded performance, not a failed startup: the
+                // timestamps above already prove recent inference and face results.
                 publishCameraStatus("DEGRADED", String.format(java.util.Locale.US,
-                        "Rastreamento ativo, mas lento: captura=%.1ffps; inferência=%.1ffps; descartes=%.0f%%. Reduza a resolução ou use o perfil Desempenho.",
-                        measuredCameraFps, measuredInferenceFps, measuredDropPercent));
+                        "Rastreamento funcional em baixa taxa: captura=%.1ffps; inferência=%.1ffps; descartes=%.0f%%; JNI=pronto; overlay=true; render=true",
+                        measuredCameraFps, healthInferenceFps, measuredDropPercent));
                 cameraRecoveryAttempts = 0;
             } else {
                 publishCameraStatus("OK", String.format(java.util.Locale.US,
                         "Câmera + MediaPipe + rosto OK; captura=%.1ffps; rastreio=%.1ffps; descartes=%.0f%%; delegate=%s; JNI=%s; overlay=%s; render=%s",
-                        measuredCameraFps, measuredInferenceFps, measuredDropPercent,
+                        measuredCameraFps, healthInferenceFps, measuredDropPercent,
                         faceLandmarkerGpuActive ? "GPU" : "CPU",
                         nativeLoaded ? "pronto" : "indisponível", overlayAdded,
                         renderThread != null && renderThread.isAlive()));
@@ -351,7 +381,7 @@ public final class OverlayService extends Service {
     private long lastFaceInferenceTimestamp;
     private long lastFaceDiagnosticsTimestamp;
     private long lastRecenterTimestamp;
-    private boolean faceBaselineReady;
+    private volatile boolean faceBaselineReady;
     private boolean faceTrackingLost;
     private long faceLostAtMs;
     private volatile boolean faceLandmarkerGpuActive;
@@ -558,9 +588,7 @@ public final class OverlayService extends Service {
             nativeLoaded = false;
             VtuberLog.e("OverlayService", "Could not load vtuberdroid_bridge", error);
         }
-        // Defer tuning library/state initialization until the overlay service is
-        // actually requested; loading the large Rust engine in Application.onCreate
-        // wastes cold-start time and memory when the user only opens settings.
+        // Keep engine tuning initialization lazy: only load native tuning when overlay starts.
         if (nativeLoaded) EngineTuning.initialize(this);
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
