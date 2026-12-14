@@ -55,9 +55,15 @@ final class FacePoseMath {
         // prevents pitch from leaking into yaw when the phone rotates.
         int normalizedRotation = ((clockwiseInputRotationDegrees % 360) + 360) % 360;
         if (normalizedRotation != 0) {
-            double angle = Math.toRadians(-normalizedRotation);
-            double c = Math.cos(angle);
-            double s = Math.sin(angle);
+            // Camera rotations are quantized to right angles. Exact coefficients
+            // avoid per-frame trigonometric work and remove tiny residual errors.
+            double c, s;
+            switch (normalizedRotation) {
+                case 90:  c = 0.0;  s = -1.0; break;
+                case 180: c = -1.0; s = 0.0;  break;
+                case 270: c = 0.0;  s = 1.0;  break;
+                default:  c = 1.0;  s = 0.0;  break;
+            }
 
             double n00 = c * r00 - s * r10;
             double n01 = c * r01 - s * r11;

@@ -16,6 +16,11 @@ public final class CameraSizeMathTest {
         assertSize(640, 360, CameraSizeMath.fitWithinTrackingLimit(1280, 720));
     }
 
+    @Test public void doesNotUpscaleSmallOrExtremeAspectCameraStreams() {
+        assertSize(100, 100, CameraSizeMath.fitWithinTrackingLimit(100, 100));
+        assertSize(150, 480, CameraSizeMath.fitWithinTrackingLimit(200, 640));
+    }
+
     @Test public void everyValidResultFitsTheInferenceBudget() {
         int[] fitted = CameraSizeMath.fitWithinTrackingLimit(4000, 3000);
         assertTrue(fitted[0] <= 640);

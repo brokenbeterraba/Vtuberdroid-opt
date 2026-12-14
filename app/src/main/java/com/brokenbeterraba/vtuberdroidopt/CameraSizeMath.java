@@ -12,8 +12,10 @@ final class CameraSizeMath {
         double scale = Math.min(1.0, Math.min(
                 (double) MAX_WIDTH / width,
                 (double) MAX_HEIGHT / height));
-        int fittedWidth = Math.max(160, (int) Math.round(width * scale));
-        int fittedHeight = Math.max(120, (int) Math.round(height * scale));
+        // Never upscale a smaller camera stream: that costs memory without
+        // adding facial detail, and the scale factor already preserves aspect.
+        int fittedWidth = Math.max(1, (int) Math.round(width * scale));
+        int fittedHeight = Math.max(1, (int) Math.round(height * scale));
         return new int[]{Math.min(MAX_WIDTH, fittedWidth), Math.min(MAX_HEIGHT, fittedHeight)};
     }
 }

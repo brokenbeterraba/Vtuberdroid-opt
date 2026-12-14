@@ -9,7 +9,7 @@ use std::{
     sync::{
         Mutex,
         Once,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -33,6 +33,10 @@ static SURFACE_WIDTH: AtomicU32 = AtomicU32::new(220);
 static SURFACE_HEIGHT: AtomicU32 = AtomicU32::new(260);
 static LIP_SYNC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static LIP_SYNC_ACTIVE: AtomicBool = AtomicBool::new(false);
+// Java serializes writers through faceTrackingLock. The odd/even sequence
+// makes the render thread read a complete FaceTrack frame instead of mixing
+// new eye values with the previous head pose during a JNI update.
+static FACE_TRACK_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 static FACE_TRACKING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FACE_YAW_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_PITCH_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
@@ -225,6 +229,50 @@ impl AssetSource for MobileAssets {
             self.resize_png(path, bytes)
         } else {
             Ok(bytes)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FaceTrackingSnapshot {
+    active: bool,
+    targets: [f32; 14],
+    smoothing: f32,
+}
+
+fn read_face_tracking_snapshot() -> FaceTrackingSnapshot {
+    loop {
+        let sequence_before = FACE_TRACK_SEQUENCE.load(Ordering::Acquire);
+        if sequence_before & 1 != 0 {
+            std::hint::spin_loop();
+            continue;
+        }
+
+        let snapshot = FaceTrackingSnapshot {
+            active: FACE_TRACKING_ACTIVE.load(Ordering::Relaxed),
+            targets: [
+                f32::from_bits(FACE_YAW_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_PITCH_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_ROLL_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_GAZE_X_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_GAZE_Y_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_LEFT_EYE_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_RIGHT_EYE_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_MOUTH_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_MOUTH_FORM_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_BROW_LEFT_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_BROW_RIGHT_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_EYE_SQUINT_LEFT_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_EYE_SQUINT_RIGHT_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_CHEEK_PUFF_BITS.load(Ordering::Relaxed)),
+            ],
+            smoothing: f32::from_bits(FACE_SMOOTHING_BITS.load(Ordering::Relaxed)),
+        };
+        // Keep all payload reads before the final version check.
+        fence(Ordering::Acquire);
+        let sequence_after = FACE_TRACK_SEQUENCE.load(Ordering::Relaxed);
+        if sequence_before == sequence_after {
+            return snapshot;
         }
     }
 }
@@ -752,27 +800,12 @@ impl Engine {
         }
         runtime.apply_parameter_overrides();
 
-        // Face values are normalized and calibrated in the Android FaceTrack worker.
-        // Keep each side independent so asymmetrical facial expressions survive JNI.
-        let targets = [
-            f32::from_bits(FACE_YAW_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_PITCH_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_ROLL_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_GAZE_X_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_GAZE_Y_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_LEFT_EYE_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_RIGHT_EYE_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_MOUTH_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_MOUTH_FORM_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_BROW_LEFT_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_BROW_RIGHT_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_EYE_SQUINT_LEFT_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_EYE_SQUINT_RIGHT_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_CHEEK_PUFF_BITS.load(Ordering::Relaxed)),
-        ];
-        let smoothing = f32::from_bits(FACE_SMOOTHING_BITS.load(Ordering::Relaxed))
-            .clamp(0.0, 0.95);
-        let face_active = FACE_TRACKING_ACTIVE.load(Ordering::Relaxed);
+        // Read every channel from one committed FaceTrack frame. This prevents
+        // a half-updated JNI frame from briefly combining mismatched face signals.
+        let face_snapshot = read_face_tracking_snapshot();
+        let targets = face_snapshot.targets;
+        let smoothing = face_snapshot.smoothing.clamp(0.0, 0.95);
+        let face_active = face_snapshot.active;
         // One Euro filtering (inspired by OpenVT's modular tracking pipeline):
         // slow motion is smoothed strongly; fast intentional motion raises the
         // cutoff so head turns remain responsive. Normalize angle channels so
@@ -1006,7 +1039,8 @@ impl AdaptiveRenderCap {
             self.current_fps = requested;
             self.overloaded_frames = 0;
             self.headroom_frames = 0;
-            return self.current_fps;
+            // Do not return here: the first rendered frame must also count
+            // toward overload detection when the device is already too slow.
         }
 
         if self.current_fps < requested {
@@ -1065,6 +1099,8 @@ mod parameter_mapping_tests {
         resolve_parameter_index,
         take_physics_steps,
         AdaptiveRenderCap,
+        read_face_tracking_snapshot,
+        vtuber_engine_set_face_tracking,
     };
 
     #[test]
@@ -1113,6 +1149,23 @@ mod parameter_mapping_tests {
         assert_eq!(cap.update(60, Duration::from_millis(10)), 60);
         for _ in 0..29 { cap.update(60, Duration::from_millis(22)); }
         assert_eq!(cap.update(60, Duration::from_millis(10)), 60);
+    }
+
+    #[test]
+    fn face_tracking_snapshot_contains_all_channels_from_one_update() {
+        vtuber_engine_set_face_tracking(
+            true, 12.0, -8.0, 3.0,
+            0.82, 0.91, 0.25, -0.35, 0.4,
+            -0.2, 0.1, -0.1, 0.2, 0.3, 0.4, 0.55,
+        );
+        let snapshot = read_face_tracking_snapshot();
+        assert!(snapshot.active);
+        assert_eq!(snapshot.targets[0], 12.0);
+        assert_eq!(snapshot.targets[1], -8.0);
+        assert_eq!(snapshot.targets[5], 0.82);
+        assert_eq!(snapshot.targets[6], 0.91);
+        assert_eq!(snapshot.targets[7], 0.4);
+        assert_eq!(snapshot.smoothing, 0.55);
     }
 
     #[test]
@@ -1411,7 +1464,8 @@ pub extern "C" fn vtuber_engine_set_face_tracking(
     eye_squint_left: f32, eye_squint_right: f32,
     cheek_puff: f32, smoothing: f32,
 ) {
-    FACE_TRACKING_ACTIVE.store(enabled, Ordering::Relaxed);
+    // Odd means a FaceTrack write is in progress; Java serializes writers.
+    FACE_TRACK_SEQUENCE.fetch_add(1, Ordering::AcqRel);
     if yaw.is_finite() { FACE_YAW_BITS.store(yaw.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
     if pitch.is_finite() { FACE_PITCH_BITS.store(pitch.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
     if roll.is_finite() { FACE_ROLL_BITS.store(roll.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
@@ -1427,6 +1481,8 @@ pub extern "C" fn vtuber_engine_set_face_tracking(
     if eye_squint_right.is_finite() { FACE_EYE_SQUINT_RIGHT_BITS.store(eye_squint_right.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
     if cheek_puff.is_finite() { FACE_CHEEK_PUFF_BITS.store(cheek_puff.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
     if smoothing.is_finite() { FACE_SMOOTHING_BITS.store(smoothing.clamp(0.0, 0.95).to_bits(), Ordering::Relaxed); }
+    FACE_TRACKING_ACTIVE.store(enabled, Ordering::Relaxed);
+    FACE_TRACK_SEQUENCE.fetch_add(1, Ordering::Release);
 }
 
 #[no_mangle]
