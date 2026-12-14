@@ -196,16 +196,21 @@ public final class MainActivity extends Activity {
                     }
                 } else {
                     // A camera-open or no-face/degraded state is not successful startup.
-                    // Keep the modal loading UI until the service reports a healthy
-                    // camera, calibrated FaceTrack, loaded JNI engine and live renderer.
-                    loadingDetail = detail == null ? "Aguardando câmera e FaceTrack…" : detail;
-                    if (!loadingCamera) {
-                        loadingCamera = true;
-                        loadingFrame = 0;
-                        loadingHandler.post(loadingAnimation);
-                    }
+                    // Keep the modal loading UI only for an in-progress startup; later
+                    // health changes must not create a new spinner on the main screen.
                     status.setText(cameraMessage);
-                    updateStartLoading(cameraMessage);
+                    if (startLoadingActive) {
+                        loadingDetail = detail == null ? "Aguardando câmera e FaceTrack…" : detail;
+                        if (!loadingCamera) {
+                            loadingCamera = true;
+                            loadingFrame = 0;
+                            loadingHandler.post(loadingAnimation);
+                        }
+                        updateStartLoading(cameraMessage);
+                    } else {
+                        loadingCamera = false;
+                        loadingHandler.removeCallbacks(loadingAnimation);
+                    }
                 }
             }
         };
