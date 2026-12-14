@@ -7,25 +7,35 @@ import android.util.Log;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Small persistent diagnostics logger.
+ * Bounded asynchronous diagnostic logger.
  *
- * Primary destination: /storage/emulated/0/vtuberdroid/logs/
- * A private app-files fallback is used if shared storage is not writable.
+ * Camera and inference workers must never wait for shared-storage writes.
+ * Records are buffered on a low-priority writer thread and appended in batches.
+ * The queue is bounded so logging cannot grow memory use without limit.
  */
 public final class VtuberLog {
     private static final String TAG = "VtuberDroid";
     private static final long MAX_LOG_BYTES = 8L * 1024L * 1024L;
     private static final Object LOCK = new Object();
+    private static final Object FILE_LOCK = new Object();
+    private static final ArrayBlockingQueue<String> PENDING = new ArrayBlockingQueue<>(1024);
+    private static final ThreadLocal<SimpleDateFormat> TIME_FORMAT =
+            new ThreadLocal<SimpleDateFormat>() {
+                @Override protected SimpleDateFormat initialValue() {
+                    return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
+                }
+            };
 
     private static Context appContext;
     private static File logDirectory;
@@ -33,11 +43,16 @@ public final class VtuberLog {
     private static File sessionLog;
     private static String sessionName;
     private static boolean handlerInstalled;
+    private static Thread writerThread;
+    private static long droppedRecords;
 
     private static boolean loggingEnabled() {
-        try { return appContext == null || appContext.getSharedPreferences("vtuberdroid_advanced", Context.MODE_PRIVATE)
-                .getBoolean("logs_enabled", true); }
-        catch (Throwable ignored) { return true; }
+        try {
+            return appContext == null || appContext.getSharedPreferences(
+                    "vtuberdroid_advanced", Context.MODE_PRIVATE).getBoolean("logs_enabled", true);
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 
     private VtuberLog() { }
@@ -46,16 +61,14 @@ public final class VtuberLog {
         synchronized (LOCK) {
             appContext = context.getApplicationContext();
 
-            // Always retry the requested shared folder. The first initialize()
-            // may happen before Android grants storage permission.
-            File shared = new File(Environment.getExternalStorageDirectory(),
-                    "vtuberdroid/logs");
+            File shared = new File(Environment.getExternalStorageDirectory(), "vtuberdroid/logs");
             if (ensureDirectory(shared)) {
                 logDirectory = shared;
             } else if (logDirectory == null || !logDirectory.canWrite()) {
                 File external = appContext.getExternalFilesDir("logs");
-                if (ensureDirectory(external)) logDirectory = external;
-                else {
+                if (ensureDirectory(external)) {
+                    logDirectory = external;
+                } else {
                     File internal = new File(appContext.getFilesDir(), "logs");
                     if (ensureDirectory(internal)) logDirectory = internal;
                 }
@@ -70,9 +83,10 @@ public final class VtuberLog {
                 sessionLog = new File(logDirectory, sessionName);
             }
 
+            startWriterLocked();
             installCrashHandlerLocked();
-            writeLocked("INFO", "Logger", "Diagnostics initialized. Directory="
-                    + (logDirectory == null ? "UNAVAILABLE" : logDirectory.getAbsolutePath()));
+            enqueueLocked(formatRecord("INFO", "Logger", "Diagnostics initialized. Directory="
+                    + (logDirectory == null ? "UNAVAILABLE" : logDirectory.getAbsolutePath()), null), false);
         }
     }
 
@@ -83,6 +97,36 @@ public final class VtuberLog {
                     && directory.canWrite();
         } catch (SecurityException error) {
             return false;
+        }
+    }
+
+    private static void startWriterLocked() {
+        if (writerThread != null && writerThread.isAlive()) return;
+        writerThread = new Thread(VtuberLog::writerLoop, "vt-log-writer");
+        writerThread.setDaemon(true);
+        writerThread.setPriority(Thread.MIN_PRIORITY);
+        writerThread.start();
+    }
+
+    private static void writerLoop() {
+        ArrayList<String> batch = new ArrayList<>(64);
+        while (!Thread.currentThread().isInterrupted()) {
+            try {
+                String first = PENDING.take();
+                batch.clear();
+                batch.add(first);
+                PENDING.drainTo(batch, 63);
+
+                StringBuilder combined = new StringBuilder(4096);
+                for (String record : batch) combined.append(record);
+                synchronized (FILE_LOCK) {
+                    appendLocked(combined.toString());
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (Throwable error) {
+                Log.e(TAG, "Asynchronous log writer failed", error);
+            }
         }
     }
 
@@ -118,30 +162,50 @@ public final class VtuberLog {
 
     private static void write(String level, String source, String message, Throwable error) {
         if (!loggingEnabled()) return;
+        String record = formatRecord(level, source, message, error);
+        boolean important = !"INFO".equals(level);
         synchronized (LOCK) {
-            writeLocked(level, source, message);
-            if (error != null) {
-                String stack = stackTrace(error);
-                appendLocked(stack);
-                Log.e(TAG, source + ": " + message, error);
+            startWriterLocked();
+            enqueueLocked(record, important);
+        }
+
+        String tagMessage = source + ": " + String.valueOf(message);
+        if (error != null) Log.e(TAG, tagMessage, error);
+        else if ("WARN".equals(level)) Log.w(TAG, tagMessage);
+        else if ("ERROR".equals(level)) Log.e(TAG, tagMessage);
+        else Log.i(TAG, tagMessage);
+    }
+
+    private static String formatRecord(String level, String source, String message, Throwable error) {
+        StringBuilder record = new StringBuilder(256);
+        record.append(TIME_FORMAT.get().format(new Date()))
+                .append(" [").append(level).append("] [")
+                .append(source).append("] ")
+                .append(String.valueOf(message)).append('\n');
+        if (error != null) {
+            java.io.StringWriter stack = new java.io.StringWriter();
+            error.printStackTrace(new PrintWriter(stack));
+            record.append(stack).append('\n');
+        }
+        return record.toString();
+    }
+
+    /** Must be called while holding LOCK. */
+    private static void enqueueLocked(String record, boolean important) {
+        if (PENDING.offer(record)) return;
+        droppedRecords++;
+        if (important) {
+            // Preserve warnings/errors by discarding the oldest queued INFO record.
+            PENDING.poll();
+            if (!PENDING.offer(record)) {
+                Log.e(TAG, "Persistent log queue is full; important record could not be queued");
             }
         }
-        if (error == null) {
-            if ("WARN".equals(level)) Log.w(TAG, source + ": " + message);
-            else if ("ERROR".equals(level)) Log.e(TAG, source + ": " + message);
-            else Log.i(TAG, source + ": " + message);
-        }
     }
 
-    private static void writeLocked(String level, String source, String message) {
-        String time = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
-                .format(new Date());
-        appendLocked(time + " [" + level + "] [" + source + "] "
-                + String.valueOf(message) + "\n");
-    }
-
+    /** Must be called while holding FILE_LOCK. */
     private static void appendLocked(String text) {
-        if (logDirectory == null || latestLog == null) return;
+        if (logDirectory == null || latestLog == null || text == null || text.isEmpty()) return;
         try {
             rotateIfNeeded(latestLog);
             if (sessionLog != null) rotateIfNeeded(sessionLog);
@@ -171,25 +235,18 @@ public final class VtuberLog {
         }
     }
 
-    private static String stackTrace(Throwable error) {
-        java.io.StringWriter buffer = new java.io.StringWriter();
-        error.printStackTrace(new PrintWriter(buffer));
-        return buffer.toString() + "\n";
-    }
-
     /**
      * Saves recent main/crash logcat buffers next to latest.log.
-     * This also provides a useful trace after native SIGSEGV, which Java's
-     * UncaughtExceptionHandler cannot intercept.
+     * This operation is intentionally synchronous only for explicit exports
+     * and fatal-error capture, never for normal frame or inference logging.
      */
     public static void captureLogcat(String reason) {
         if (!loggingEnabled()) return;
-        synchronized (LOCK) {
-            if (logDirectory == null) return;
-        }
+        String directory = getLogDirectoryPath();
+        if ("unavailable".equals(directory)) return;
 
         Process process = null;
-        File output = new File(getLogDirectoryPath(), "logcat-latest.txt");
+        File output = new File(directory, "logcat-latest.txt");
         try {
             process = new ProcessBuilder("logcat", "-d", "-b", "main", "-b", "crash",
                     "-v", "threadtime", "-t", "800").redirectErrorStream(true).start();
@@ -207,7 +264,7 @@ public final class VtuberLog {
             boolean finished = process.waitFor(3, TimeUnit.SECONDS);
             if (!finished) process.destroyForcibly();
 
-            synchronized (LOCK) {
+            synchronized (FILE_LOCK) {
                 appendLocked("\n--- LOGCAT CAPTURE: " + reason + " ---\n");
                 appendLocked(result.toString());
                 appendLocked("--- END LOGCAT ---\n");
@@ -228,5 +285,11 @@ public final class VtuberLog {
         Thread thread = new Thread(() -> captureLogcat(reason), "vt-logcat-export");
         thread.setPriority(Thread.MIN_PRIORITY);
         thread.start();
+    }
+
+    static long droppedRecordCountForTests() {
+        synchronized (LOCK) {
+            return droppedRecords;
+        }
     }
 }
