@@ -263,6 +263,12 @@ public final class OverlayService extends Service {
     private String lastCameraStatusLogged;
     private String lastCameraStatusBroadcast;
     private long lastCameraStatusBroadcastAtMs;
+    // A short startup-local sample avoids waiting for the 30-second diagnostics
+    // interval before deciding whether FaceTrack is actually keeping up.
+    private long lastHealthSampleAtMs;
+    private long lastHealthInferenceFrames;
+    private volatile double healthInferenceFps;
+    private volatile boolean healthSampleReady;
     private final Runnable runtimeDiagnostics = new Runnable() {
         @Override public void run() {
             long wall = SystemClock.elapsedRealtime();
@@ -306,6 +312,18 @@ public final class OverlayService extends Service {
         @Override public void run() {
             if (cameraThread == null && cameraDevice == null && cameraSession == null) return;
             long now = SystemClock.elapsedRealtime();
+            long inferenceNow = inferenceFrameCount.get();
+            if (lastHealthSampleAtMs == 0L) {
+                lastHealthSampleAtMs = now;
+                lastHealthInferenceFrames = inferenceNow;
+                healthSampleReady = false;
+            } else if (now > lastHealthSampleAtMs) {
+                healthInferenceFps = 1000.0 * (inferenceNow - lastHealthInferenceFrames)
+                        / (now - lastHealthSampleAtMs);
+                lastHealthSampleAtMs = now;
+                lastHealthInferenceFrames = inferenceNow;
+                healthSampleReady = true;
+            }
             long frameAge = lastCameraFrameTimestamp == 0L ? Long.MAX_VALUE : now - lastCameraFrameTimestamp;
             long faceAge = lastFaceResultTimestamp == 0L ? Long.MAX_VALUE : now - lastFaceResultTimestamp;
             long inferenceAge = lastInferenceCompletedTimestamp == 0L
@@ -331,13 +349,16 @@ public final class OverlayService extends Service {
             } else if (faceAge > 4000L) {
                 publishCameraStatus("NO_FACE", "Inferência ativa; nenhum rosto reconhecido. Ajuste luz e enquadramento.");
                 cameraRecoveryAttempts = 0;
+            } else if (!healthSampleReady) {
+                publishCameraStatus("TRACKER_INITIALIZING",
+                        "FaceTrack está processando; medindo a taxa real de inferência para confirmar estabilidade.");
             } else if (!faceBaselineReady) {
                 publishCameraStatus("CALIBRATING",
                         "FaceTrack detectou um rosto; concluindo a calibração neutra antes de liberar o personagem.");
-            } else if (measuredInferenceFps < 8.0) {
+            } else if (healthInferenceFps < 8.0) {
                 publishCameraStatus("DEGRADED", String.format(java.util.Locale.US,
                         "Rastreamento ativo, mas lento: captura=%.1ffps; inferência=%.1ffps; descartes=%.0f%%. Reduza a resolução ou use o perfil Desempenho.",
-                        measuredCameraFps, measuredInferenceFps, measuredDropPercent));
+                        measuredCameraFps, healthInferenceFps, measuredDropPercent));
                 cameraRecoveryAttempts = 0;
             } else if (!nativeLoaded || !overlayAdded || renderThread == null || !renderThread.isAlive()) {
                 publishCameraStatus("RENDER_INITIALIZING",
@@ -345,7 +366,7 @@ public final class OverlayService extends Service {
             } else {
                 publishCameraStatus("OK", String.format(java.util.Locale.US,
                         "Câmera + MediaPipe + rosto OK; captura=%.1ffps; rastreio=%.1ffps; descartes=%.0f%%; delegate=%s; JNI=%s; overlay=%s; render=%s",
-                        measuredCameraFps, measuredInferenceFps, measuredDropPercent,
+                        measuredCameraFps, healthInferenceFps, measuredDropPercent,
                         faceLandmarkerGpuActive ? "GPU" : "CPU",
                         nativeLoaded ? "pronto" : "indisponível", overlayAdded,
                         renderThread != null && renderThread.isAlive()));
