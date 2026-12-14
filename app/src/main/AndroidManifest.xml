@@ -40,6 +40,14 @@
             android:exported="false"
             android:label="Configurações avançadas" />
         <activity
+            android:name=".TuningActivity"
+            android:exported="false"
+            android:label="Ajuste fino do rastreamento" />
+        <activity
+            android:name=".ModelControlsActivity"
+            android:exported="false"
+            android:label="Controles do modelo" />
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:screenOrientation="fullSensor"
