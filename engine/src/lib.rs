@@ -1970,7 +1970,8 @@ fn update_face_filter(
             7 => (1.15, 0.22),
             _ => (0.62, 0.08),
         };
-        let cutoff = (base_cutoff * cutoff_scale + beta * derivative[position].abs())
+        let speed_response = if active { beta } else { 0.0 };
+        let cutoff = (base_cutoff * cutoff_scale + speed_response * derivative[position].abs())
             .clamp(0.15, 20.0);
         let alpha = one_euro_alpha(render_dt, cutoff);
         smoothed[position] += (bounded_target - smoothed[position]) * alpha;
