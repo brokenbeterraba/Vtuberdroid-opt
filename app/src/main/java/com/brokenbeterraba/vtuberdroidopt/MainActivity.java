@@ -3,6 +3,7 @@ package com.brokenbeterraba.vtuberdroidopt;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ProgressDialog;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
@@ -59,6 +60,8 @@ public final class MainActivity extends Activity {
     private final android.os.Handler loadingHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private int loadingFrame;
     private boolean loadingCamera;
+    private boolean startLoadingActive;
+    private ProgressDialog startProgressDialog;
     private String loadingDetail = "Preparando câmera e FaceTrack…";
     private final Runnable loadingAnimation = new Runnable() {
         @Override public void run() {
@@ -68,8 +71,10 @@ public final class MainActivity extends Activity {
             String lang = AppSettings.language(MainActivity.this);
             String label = "en".equals(lang) ? "Loading camera"
                     : "es".equals(lang) ? "Cargando cámara" : "Carregando câmera";
-            status.setText(label + "  " + stones[loadingFrame++ % stones.length]
-                    + "\n" + loadingDetail);
+            String progressMessage = label + "  " + stones[loadingFrame++ % stones.length]
+                    + "\n" + loadingDetail;
+            status.setText(progressMessage);
+            updateStartLoading(progressMessage);
             loadingHandler.postDelayed(this, 280L);
         }
     };
@@ -102,8 +107,8 @@ public final class MainActivity extends Activity {
     private void showCameraResolutionSetup() {
         final String[] profiles = {"Economia de bateria", "Desempenho", "Qualidade"};
         final String[] descriptions = {
-                "Economia de bateria\nMenor resolução de rastreamento, 15 FPS e texturas de até 240 px para economizar recursos.",
-                "Desempenho\nCaptura reduzida para buscar 60 FPS e texturas de até 512 px. Os pontos da prévia podem ser ajustados em Avançado.",
+                "Economia de bateria\nMenor resolução de rastreamento, captura/renderização a 15 FPS, física a 30 FPS e texturas de até 240 px.",
+                "Desempenho\nCaptura reduzida para buscar 60 FPS, física a 30 FPS e texturas de até 512 px. Os pontos da prévia podem ser ajustados em Avançado.",
                 "Qualidade\nUsa a maior resolução de câmera identificada e busca 60 FPS, mantendo o limite de textura configurado."
         };
         final int[] selected = {1};
@@ -168,7 +173,10 @@ public final class MainActivity extends Activity {
                 if (status == null) return;
                 String state = intent.getStringExtra("state");
                 String detail = intent.getStringExtra("detail");
-                if ("STARTING".equals(state) || "WAITING_FRAMES".equals(state)
+                String cameraMessage = "Câmera: " + (state == null ? "—" : state) + "\n"
+                        + (detail == null ? "Sem detalhes" : detail);
+                if ("STARTING".equals(state) || "RESTARTING".equals(state)
+                        || "RECOVERING".equals(state) || "WAITING_FRAMES".equals(state)
                         || "TRACKER_INITIALIZING".equals(state)) {
                     loadingDetail = detail == null ? "Preparando FaceTrack…" : detail;
                     if (!loadingCamera) {
@@ -176,11 +184,16 @@ public final class MainActivity extends Activity {
                         loadingFrame = 0;
                         loadingHandler.post(loadingAnimation);
                     }
+                    status.setText(cameraMessage);
+                    updateStartLoading(cameraMessage);
                 } else {
                     loadingCamera = false;
                     loadingHandler.removeCallbacks(loadingAnimation);
-                    status.setText("Câmera: " + (state == null ? "—" : state) + "\n"
-                            + (detail == null ? "Sem detalhes" : detail));
+                    status.setText(cameraMessage);
+                    if (startLoadingActive) {
+                        updateStartLoading(cameraMessage);
+                        loadingHandler.postDelayed(this::dismissStartLoading, 900L);
+                    }
                 }
             }
         };
@@ -188,6 +201,43 @@ public final class MainActivity extends Activity {
                 new android.content.IntentFilter("com.brokenbeterraba.vtuberdroidopt.CAMERA_STATUS"));
         refreshModels();
         requestStartupPermissions();
+    }
+
+    private void showStartLoading(String message) {
+        startLoadingActive = true;
+        updateStartLoading(message);
+        loadingHandler.removeCallbacks(loadingAnimation);
+        loadingCamera = false;
+        // If camera tracking is disabled or its status callback is lost, do not
+        // leave a modal spinner on screen indefinitely.
+        loadingHandler.postDelayed(() -> {
+            if (startLoadingActive && !AppSettings.bool(this, AppSettings.CAMERA_ENABLED, true)) {
+                dismissStartLoading();
+            }
+        }, 8000L);
+    }
+
+    private void updateStartLoading(String message) {
+        if (!startLoadingActive || isFinishing()) return;
+        if (startProgressDialog == null) {
+            startProgressDialog = new ProgressDialog(this);
+            startProgressDialog.setTitle("Iniciando personagem flutuante");
+            startProgressDialog.setIndeterminate(true);
+            startProgressDialog.setCancelable(false);
+            startProgressDialog.setCanceledOnTouchOutside(false);
+            startProgressDialog.setMessage(message);
+            startProgressDialog.show();
+        } else if (startProgressDialog.isShowing()) {
+            startProgressDialog.setMessage(message);
+        }
+    }
+
+    private void dismissStartLoading() {
+        startLoadingActive = false;
+        if (startProgressDialog != null) {
+            if (startProgressDialog.isShowing()) startProgressDialog.dismiss();
+            startProgressDialog = null;
+        }
     }
 
     @Override protected void onResume() {
@@ -372,7 +422,12 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         loadingCamera = false;
-        loadingHandler.removeCallbacks(loadingAnimation);
+        startLoadingActive = false;
+        loadingHandler.removeCallbacksAndMessages(null);
+        if (startProgressDialog != null && startProgressDialog.isShowing()) {
+            startProgressDialog.dismiss();
+            startProgressDialog = null;
+        }
         if (shutdownReceiver != null) {
             try { unregisterReceiver(shutdownReceiver); } catch (RuntimeException ignored) { }
             shutdownReceiver = null;
@@ -959,11 +1014,20 @@ public final class MainActivity extends Activity {
         Intent i = new Intent(this, OverlayService.class);
         i.setAction(OverlayService.ACTION_START);
         i.putExtra(OverlayService.EXTRA_MODEL, selectedModelPath);
-        startServiceCompat(i);
-        overlayStarted = true;
-        // ACTION_START opens the camera itself when the saved camera preference is enabled.
-        // Do not send a second ACTION_CAMERA here: it would restart the new session twice.
-        status.setText("Inicializando modelo: " + new File(selectedModelPath).getName());
+        String startMessage = "Inicializando modelo: " + new File(selectedModelPath).getName()
+                + "\nPreparando a sobreposição Live2D e o rastreamento facial…";
+        status.setText(startMessage);
+        showStartLoading(startMessage);
+        try {
+            startServiceCompat(i);
+            overlayStarted = true;
+            // ACTION_START opens the camera itself when the saved camera preference is enabled.
+            // Do not send a second ACTION_CAMERA here: it would restart the new session twice.
+        } catch (RuntimeException error) {
+            dismissStartLoading();
+            status.setText("Falha ao iniciar: " + error.getMessage());
+            Toast.makeText(this, "Não foi possível iniciar o personagem flutuante.", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void sendBoolean(String action, boolean value) {
