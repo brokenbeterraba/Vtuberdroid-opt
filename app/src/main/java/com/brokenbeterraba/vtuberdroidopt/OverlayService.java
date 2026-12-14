@@ -2018,9 +2018,6 @@ public final class OverlayService extends Service {
         }
 
         List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
-        FaceTrackDiagnostics.publishFace(landmarks, AppSettings.maxTrackingLandmarks(this), blend,
-                frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight, yaw, pitch, roll);
-
         String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
         long interval = "2".equals(profile) ? 2000L : "5".equals(profile) ? 5000L
                 : "10".equals(profile) ? 10000L : Long.MAX_VALUE;
@@ -2064,8 +2061,14 @@ public final class OverlayService extends Service {
         roll = AppSettings.bool(this, AppSettings.HEAD_ROLL_ENABLED, true)
                 ? clamp((roll - faceBaseRoll) * headGain, -60.0f, 60.0f) : 0.0f;
 
-        float blinkLeft = score(blend, "eyeBlinkLeft");
-        float blinkRight = score(blend, "eyeBlinkRight");
+        float neutralBlinkLeft = expressionBaselineReady
+                ? neutralBlendshapeBaseline.getOrDefault("eyeBlinkLeft", 0.0f) : 0.0f;
+        float neutralBlinkRight = expressionBaselineReady
+                ? neutralBlendshapeBaseline.getOrDefault("eyeBlinkRight", 0.0f) : 0.0f;
+        float blinkLeft = FaceExpressionMath.normalizeBlinkScore(
+                score(blend, "eyeBlinkLeft"), neutralBlinkLeft);
+        float blinkRight = FaceExpressionMath.normalizeBlinkScore(
+                score(blend, "eyeBlinkRight"), neutralBlinkRight);
         float squintLeft = expressionScore(blend, "eyeSquintLeft");
         float squintRight = expressionScore(blend, "eyeSquintRight");
         float leftEyeVisibility = eyeVisibility(landmarks, 362, 385, 387, 263, 373, 380);
@@ -2162,12 +2165,16 @@ public final class OverlayService extends Service {
                         + expressionScore(blend, "cheekSquintRight")) * 0.5f)
                 * expressionGain, 0.0f, 1.0f);
 
+        FaceTrackDiagnostics.publishFace(landmarks, AppSettings.maxTrackingLandmarks(this), blend,
+                frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight,
+                yaw, pitch, roll, leftEyeOpen, rightEyeOpen);
+
         updateNativeFaceTracking(true, yaw, pitch, roll,
                 leftEyeOpen, rightEyeOpen, gazeX, gazeY, mouthOpen,
                 mouthForm, browLeft, browRight, squintLeft, squintRight,
                 cheekPuff, AppSettings.smoothing(this));
 
-        if (now - lastFaceDiagnosticsTimestamp >= 1500L) {
+        if (now - lastFaceDiagnosticsTimestamp >= 5000L) {
             lastFaceDiagnosticsTimestamp = now;
             VtuberLog.i("FaceTrack", String.format(java.util.Locale.US,
                     "pose=(%.1f,%.1f,%.1f) matrix3x3=[%.3f,%.3f,%.3f;%.3f,%.3f,%.3f;%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d delegate=%s gaze=(%.2f,%.2f) eyeVisibility=(%.2f,%.2f) blink=(%.2f,%.2f) jaw=%.2f mouthGeom=%.2f blendshapes=%s smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
