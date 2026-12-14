@@ -105,25 +105,53 @@ public final class MainActivity extends Activity {
     }
 
     private void showCameraResolutionSetup() {
-        final String[] profiles = {
-                AppSettings.text(this, "Economia de bateria"),
-                AppSettings.text(this, "Desempenho"),
-                AppSettings.text(this, "Qualidade")
-        };
         final String[] descriptions = {
-                AppSettings.text(this, "Economia de bateria\nMenor resolução de rastreamento, captura/renderização a 15 FPS, física a 30 FPS e texturas de até 240 px."),
-                AppSettings.text(this, "Desempenho\nCaptura reduzida para buscar 60 FPS, física a 30 FPS e texturas de até 512 px. Os pontos da prévia podem ser ajustados em Avançado."),
-                AppSettings.text(this, "Qualidade\nUsa a maior resolução de câmera identificada e busca 60 FPS, mantendo o limite de textura configurado.")
+                AppSettings.text(this, "Economia de bateria\\nMenor resolução de rastreamento, captura/renderização a 15 FPS, física a 30 FPS e texturas de até 240 px."),
+                AppSettings.text(this, "Desempenho\\nCaptura reduzida para buscar 60 FPS, física a 30 FPS e texturas de até 512 px. Os pontos da prévia podem ser ajustados em Avançado."),
+                AppSettings.text(this, "Qualidade\\nUsa a maior resolução de câmera identificada e busca 60 FPS, mantendo o limite de textura configurado.")
         };
         final int[] selected = {1};
         String current = AppSettings.string(this, AppSettings.TRACKING_PROFILE, "performance");
         if ("battery".equals(current)) selected[0] = 0;
         else if ("quality".equals(current)) selected[0] = 2;
 
+        android.widget.ScrollView profileScroll = new android.widget.ScrollView(this);
+        profileScroll.setFillViewport(true);
+        LinearLayout options = new LinearLayout(this);
+        options.setOrientation(LinearLayout.VERTICAL);
+        options.setPadding(dp(8), dp(4), dp(8), dp(4));
+        profileScroll.addView(options);
+        android.widget.RadioButton[] choices = new android.widget.RadioButton[descriptions.length];
+
+        for (int i = 0; i < descriptions.length; i++) {
+            final int index = i;
+            android.widget.RadioButton choice = new android.widget.RadioButton(this);
+            choices[i] = choice;
+            choice.setText(descriptions[i]);
+            choice.setTextSize(14);
+            choice.setTextColor(ThemeHelper.primaryText(this));
+            choice.setPadding(dp(8), dp(14), dp(8), dp(14));
+            choice.setMinHeight(dp(92));
+            choice.setGravity(Gravity.CENTER_VERTICAL);
+            choice.setChecked(i == selected[0]);
+            choice.setOnClickListener(v -> {
+                selected[0] = index;
+                for (int j = 0; j < choices.length; j++) choices[j].setChecked(j == index);
+            });
+            options.addView(choice, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            if (i < descriptions.length - 1) {
+                android.view.View divider = new android.view.View(this);
+                divider.setBackgroundColor(ThemeHelper.secondaryText(this));
+                options.addView(divider, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+            }
+        }
+
         AlertDialog profileDialog = new AlertDialog.Builder(this)
                 .setTitle(AppSettings.text(this, "Configuração inicial — escolha um perfil"))
-                .setSingleChoiceItems(descriptions, selected[0],
-                        (dialog, which) -> selected[0] = which)
+                .setView(profileScroll)
                 .setCancelable(false)
                 .setPositiveButton("OK", (dialog, which) -> {
                     String profile = selected[0] == 0 ? "battery"
