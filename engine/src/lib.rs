@@ -334,6 +334,9 @@ struct ExtraTarget {
 
 #[derive(Clone, Copy)]
 struct FaceTrackingSnapshot {
+    // Even seqlock version. The renderer uses this to distinguish a newly
+    // validated FaceTrack result from another render of the same held sample.
+    sequence: u32,
     active: bool,
     targets: [f32; 14],
     smoothing: f32,
@@ -348,6 +351,7 @@ fn read_face_tracking_snapshot() -> FaceTrackingSnapshot {
         }
 
         let snapshot = FaceTrackingSnapshot {
+            sequence: sequence_before,
             active: FACE_TRACKING_ACTIVE.load(Ordering::Relaxed),
             targets: [
                 f32::from_bits(FACE_YAW_BITS.load(Ordering::Relaxed)),
@@ -409,6 +413,8 @@ struct Engine {
     smoothed_face: [f32; 14],
     previous_face_target: [f32; 14],
     face_derivative: [f32; 14],
+    last_face_sample_sequence: Option<u32>,
+    last_face_sample_at: Instant,
     physics_accumulator: f32,
     overrides_saved_at: Instant,
 }
@@ -535,6 +541,8 @@ impl Engine {
             smoothed_face: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             previous_face_target: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             face_derivative: [0.0; 14],
+            last_face_sample_sequence: None,
+            last_face_sample_at: Instant::now(),
             physics_accumulator: 0.0,
             overrides_saved_at: Instant::now(),
         })
@@ -988,39 +996,29 @@ impl Engine {
         let targets = face_snapshot.targets;
         let smoothing = face_snapshot.smoothing.clamp(0.0, 0.95);
         let face_active = face_snapshot.active;
-        // One Euro filtering (inspired by OpenVT's modular tracking pipeline):
-        // slow motion is smoothed strongly; fast intentional motion raises the
-        // cutoff so head turns remain responsive. Normalize angle channels so
-        // the same filter constants work for degrees and blendshape values.
-        let filter_dt = delta.clamp(0.001, 0.10);
-        let min_cutoff = if face_active {
-            1.2 + (1.0 - smoothing) * 2.0
+        // FaceLandmarker results arrive only when inference completes (often
+        // 8-15 Hz on older phones), while this loop can render at 30-60 Hz.
+        // Estimate velocity only when the committed JNI sequence changes; using
+        // render delta here would divide one new inference sample by 1/30 or 1/60
+        // and make One Euro think every low-FPS expression was an extreme spike.
+        let sample_delta = if self.last_face_sample_sequence != Some(face_snapshot.sequence) {
+            let elapsed = self.last_face_sample_at.elapsed().as_secs_f32();
+            self.last_face_sample_sequence = Some(face_snapshot.sequence);
+            self.last_face_sample_at = Instant::now();
+            Some(if elapsed.is_finite() { elapsed } else { 0.0 })
         } else {
-            0.35
+            None
         };
-        let beta = if face_active { 0.8 } else { 0.0 };
-        for (position, (current, target)) in self.smoothed_face.iter_mut().zip(targets).enumerate() {
-            if !target.is_finite() {
-                continue;
-            }
-            let (minimum, maximum) = match position {
-                0..=2 => (-60.0, 60.0),
-                3..=4 | 8..=10 => (-1.0, 1.0),
-                _ => (0.0, 1.0),
-            };
-            let bounded_target = target.clamp(minimum, maximum);
-            let channel_scale = if position <= 2 { 60.0 } else { 1.0 };
-            let normalized_target = bounded_target / channel_scale;
-            let normalized_previous = self.previous_face_target[position] / channel_scale;
-            let derivative = (normalized_target - normalized_previous) / filter_dt;
-            self.previous_face_target[position] = bounded_target;
-            let derivative_alpha = one_euro_alpha(filter_dt, 1.0);
-            self.face_derivative[position] +=
-                (derivative - self.face_derivative[position]) * derivative_alpha;
-            let cutoff = min_cutoff + beta * self.face_derivative[position].abs();
-            let alpha = one_euro_alpha(filter_dt, cutoff);
-            *current += (bounded_target - *current) * alpha;
-        }
+        update_face_filter(
+            &mut self.smoothed_face,
+            &mut self.previous_face_target,
+            &mut self.face_derivative,
+            targets,
+            delta,
+            sample_delta,
+            smoothing,
+            face_active,
+        );
 
         let yaw = self.smoothed_face[0] * 0.5;
         let pitch = self.smoothed_face[1] * -0.5;
@@ -1832,6 +1830,81 @@ fn resolve_mouth_open(face_level: f32, microphone_level: f32, microphone_active:
         microphone_level.clamp(0.0, 1.0)
     } else {
         face_level.clamp(0.0, 1.0)
+    }
+}
+
+
+// One Euro filter state is split across inference samples and render frames.
+// Derivatives use the real elapsed time between *new inference results*;
+// interpolation uses the render-frame delta. This prevents low inference FPS
+// from being misread as very fast facial motion.
+fn face_channel_bounds(position: usize) -> (f32, f32) {
+    match position {
+        0..=2 => (-60.0, 60.0),
+        3..=4 | 8..=10 => (-1.0, 1.0),
+        _ => (0.0, 1.0),
+    }
+}
+
+fn update_face_filter(
+    smoothed: &mut [f32; FACE_CHANNEL_COUNT],
+    previous_sample: &mut [f32; FACE_CHANNEL_COUNT],
+    derivative: &mut [f32; FACE_CHANNEL_COUNT],
+    targets: [f32; FACE_CHANNEL_COUNT],
+    render_delta: f32,
+    sample_delta: Option<f32>,
+    smoothing: f32,
+    active: bool,
+) {
+    let render_dt = render_delta.clamp(0.001, 0.10);
+    let base_cutoff = if active {
+        1.2 + (1.0 - smoothing.clamp(0.0, 0.95)) * 2.0
+    } else {
+        0.35
+    };
+
+    // A missing first timestamp or a long inference pause is not a velocity
+    // measurement. Re-seed the input history without creating a huge derivative.
+    if let Some(sample_dt) = sample_delta {
+        let valid_sample_dt = sample_dt.is_finite() && sample_dt >= 0.008 && sample_dt <= 0.35;
+        for position in 0..FACE_CHANNEL_COUNT {
+            let target = targets[position];
+            if !target.is_finite() { continue; }
+            let (minimum, maximum) = face_channel_bounds(position);
+            let bounded = target.clamp(minimum, maximum);
+            let scale = if position <= 2 { 60.0 } else { 1.0 };
+            if valid_sample_dt && active {
+                let input_velocity = (bounded - previous_sample[position]) / scale / sample_dt;
+                let derivative_alpha = one_euro_alpha(sample_dt, 1.0);
+                derivative[position] += (input_velocity - derivative[position]) * derivative_alpha;
+            } else {
+                derivative[position] = 0.0;
+            }
+            previous_sample[position] = bounded;
+        }
+    }
+
+    for position in 0..FACE_CHANNEL_COUNT {
+        let target = targets[position];
+        if !target.is_finite() { continue; }
+        let (minimum, maximum) = face_channel_bounds(position);
+        let bounded_target = target.clamp(minimum, maximum);
+
+        // Head pose stays responsive. Eyelids and mouth preserve deliberate
+        // fast movements, while brows, smile and cheek transitions use a lower
+        // velocity response to avoid snapping when only a few inference frames
+        // are available.
+        let (cutoff_scale, beta) = match position {
+            0..=2 => (1.00, 0.45),
+            3..=4 => (1.10, 0.28),
+            5..=6 => (1.20, 0.18),
+            7 => (1.15, 0.22),
+            _ => (0.62, 0.08),
+        };
+        let cutoff = (base_cutoff * cutoff_scale + beta * derivative[position].abs())
+            .clamp(0.15, 20.0);
+        let alpha = one_euro_alpha(render_dt, cutoff);
+        smoothed[position] += (bounded_target - smoothed[position]) * alpha;
     }
 }
 
