@@ -49,7 +49,7 @@ public final class TuningActivity extends Activity {
             for (int channel = 0; channel < TuningSettings.CHANNEL_COUNT; channel++) {
                 EngineTuning.setChannel(channel, ChannelTuning.defaults());
             }
-            Toast.makeText(this, "Ajustes restaurados.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, AppSettings.text(this, "Ajustes restaurados."), Toast.LENGTH_SHORT).show();
             recreate();
         });
         root.addView(reset);
