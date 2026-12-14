@@ -418,7 +418,9 @@ public final class AppSettings {
     public static float expressionSensitivity(Context c) { return integer(c, SENSITIVITY_EXPRESSION, 160) / 100.0f; }
     public static float smoothing(Context c) { return integer(c, SMOOTHING, 40) / 100.0f; }
     public static boolean linkBlinkWhenTurned(Context c) {
-        return bool(c, LINK_BLINK_WHEN_TURNED, true);
+        // Independent eyelid tracking is safer when one eye becomes oblique or occluded.
+        // Users can still opt into conservative linking in Advanced settings.
+        return bool(c, LINK_BLINK_WHEN_TURNED, false);
     }
     /** 0 disables the cap; otherwise eye openness is capped to this percentage. */
     public static int maxEyeOpen(Context c) {
