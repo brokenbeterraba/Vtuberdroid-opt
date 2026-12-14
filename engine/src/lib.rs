@@ -1,13 +1,14 @@
 use std::{
     ffi::{CStr, c_char, c_void},
-    io::{self, Cursor},
+    io::{self, Cursor, Read},
     fs,
-    collections::hash_map::DefaultHasher,
+    collections::{BTreeMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     ptr::NonNull,
     sync::{
         Mutex,
+        MutexGuard,
         Once,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
@@ -54,6 +55,33 @@ static TEXTURE_BUDGET_MB: AtomicU32 = AtomicU32::new(128);
 static RENDER_FPS: AtomicU32 = AtomicU32::new(30);
 static PHYSICS_FPS: AtomicU32 = AtomicU32::new(30);
 
+const FACE_CHANNEL_COUNT: usize = 14;
+/// Names accepted on the left side of a `vtuberdroid-map.txt` line. The order
+/// matches the internal face channel order used by the render loop.
+const FACE_CHANNEL_NAMES: [&str; FACE_CHANNEL_COUNT] = [
+    "head_yaw", "head_pitch", "head_roll", "gaze_x", "gaze_y",
+    "eye_left_open", "eye_right_open", "mouth_open", "mouth_form",
+    "brow_left", "brow_right", "eye_smile_left", "eye_smile_right", "cheek",
+];
+
+// Per channel: [positive gain, negative gain, dead zone (fraction of full scale), invert flag].
+// Defaults are the identity transform, so behavior is unchanged until tuned.
+const TUNING_DEFAULT: [AtomicU32; 4] = [
+    AtomicU32::new(1.0f32.to_bits()),
+    AtomicU32::new(1.0f32.to_bits()),
+    AtomicU32::new(0.0f32.to_bits()),
+    AtomicU32::new(0.0f32.to_bits()),
+];
+static CHANNEL_TUNING: [[AtomicU32; 4]; FACE_CHANNEL_COUNT] = [TUNING_DEFAULT; FACE_CHANNEL_COUNT];
+
+// User overrides of part opacity / parameter values, keyed by Cubism id. They
+// are re-resolved to indices whenever OVERRIDE_GENERATION changes.
+static PART_OVERRIDES: Mutex<BTreeMap<String, f32>> = Mutex::new(BTreeMap::new());
+static PARAMETER_OVERRIDES: Mutex<BTreeMap<String, f32>> = Mutex::new(BTreeMap::new());
+static OVERRIDE_GENERATION: AtomicU64 = AtomicU64::new(1);
+static OVERRIDES_DIRTY: AtomicBool = AtomicBool::new(false);
+static STATE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 enum EngineCommand {
     PlayExpression(PathBuf),
     PlayMotion(PathBuf),
@@ -69,9 +97,14 @@ const MAX_TOTAL_TEXTURE_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_FRAME_DELTA: f32 = 0.1;
 const MAX_PHYSICS_STEPS_PER_RENDER_FRAME: u32 = 6;
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 struct MobileAssets {
     decode_lock: Mutex<()>,
     decoded_budget: Mutex<u64>,
+    budget_exceeded: AtomicBool,
     max_texture_side: u32,
     decoded_budget_limit: u64,
     cache_dir: Option<PathBuf>,
@@ -82,10 +115,15 @@ impl MobileAssets {
         Self {
             decode_lock: Mutex::new(()),
             decoded_budget: Mutex::new(0),
+            budget_exceeded: AtomicBool::new(false),
             max_texture_side: max_texture_side.clamp(128, 4096),
             decoded_budget_limit: u64::from(memory_budget_mb.clamp(8, 256)) * 1024 * 1024,
             cache_dir,
         }
+    }
+
+    fn budget_exceeded(&self) -> bool {
+        self.budget_exceeded.load(Ordering::Relaxed)
     }
 
     fn reserve_decoded_budget(&self, width: u32, height: u32) -> io::Result<()> {
@@ -94,12 +132,51 @@ impl MobileAssets {
             .map_err(|_| io::Error::other("texture budget lock poisoned"))?;
         *budget = budget.saturating_add(decoded_bytes);
         if *budget > self.decoded_budget_limit {
+            self.budget_exceeded.store(true, Ordering::Relaxed);
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("model textures exceed {} MiB decoded budget", self.decoded_budget_limit / (1024 * 1024)),
             ));
         }
         Ok(())
+    }
+
+    /// Cache key derived from the source path, size, modification time and the
+    /// target side. It never reads the source contents, so a cache lookup is cheap.
+    fn cache_path_for(&self, path: &Path) -> Option<PathBuf> {
+        let directory = self.cache_dir.as_ref()?;
+        let metadata = fs::metadata(path).ok()?;
+        let modified = metadata.modified().ok()?
+            .duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        let mut hasher = DefaultHasher::new();
+        path.hash(&mut hasher);
+        metadata.len().hash(&mut hasher);
+        modified.as_nanos().hash(&mut hasher);
+        self.max_texture_side.hash(&mut hasher);
+        Some(directory.join("vtuberdroid-textures-v2")
+            .join(format!("{:016x}.png", hasher.finish())))
+    }
+
+    /// Returns a previously resized texture without reading the original PNG.
+    fn read_cached_resize(&self, path: &Path) -> Option<Vec<u8>> {
+        let (width, height) = png_file_dimensions(path)?;
+        if width == 0 || height == 0
+            || width > MAX_SOURCE_TEXTURE_SIDE || height > MAX_SOURCE_TEXTURE_SIDE
+            || width.max(height) <= self.max_texture_side {
+            return None;
+        }
+        let cache_path = self.cache_path_for(path)?;
+        let cached = fs::read(&cache_path).ok()?;
+        let (cached_width, cached_height) = png_dimensions(&cached)?;
+        if cached_width == 0 || cached_height == 0
+            || cached_width.max(cached_height) > self.max_texture_side {
+            return None;
+        }
+        let _serial = self.decode_lock.lock().ok()?;
+        self.reserve_decoded_budget(cached_width, cached_height).ok()?;
+        touch_cache_file(&cache_path);
+        info!("[assets] resized texture cache hit (source not read): {}", path.display());
+        Some(cached)
     }
 
     fn resize_png(&self, path: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
@@ -116,18 +193,11 @@ impl MobileAssets {
             .map_err(|_| io::Error::other("texture decode lock poisoned"))?;
         let largest = width.max(height);
 
-        // Only resized images are cached. The cache key includes the source bytes,
-        // source path and target size, so replacing a texture or changing quality
-        // automatically produces a different entry.
+        // Only resized images are cached. The key includes the source path, size,
+        // modification time and target side, so replacing a texture or changing
+        // quality automatically produces a different entry.
         let cache_path = if largest > self.max_texture_side {
-            self.cache_dir.as_ref().map(|directory| {
-                let mut hasher = DefaultHasher::new();
-                path.hash(&mut hasher);
-                self.max_texture_side.hash(&mut hasher);
-                bytes.hash(&mut hasher);
-                directory.join("vtuberdroid-textures-v1")
-                    .join(format!("{:016x}.png", hasher.finish()))
-            })
+            self.cache_path_for(path)
         } else {
             None
         };
@@ -138,6 +208,7 @@ impl MobileAssets {
                     if cached_width > 0 && cached_height > 0
                             && cached_width.max(cached_height) <= self.max_texture_side {
                         self.reserve_decoded_budget(cached_width, cached_height)?;
+                        touch_cache_file(cache_path);
                         info!("[assets] resized texture cache hit: {}", path.display());
                         return Ok(cached);
                     }
@@ -195,6 +266,21 @@ fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     ))
 }
 
+/// Reads only the first 24 bytes of a PNG file to learn its dimensions.
+fn png_file_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let mut header = [0_u8; 24];
+    let mut file = fs::File::open(path).ok()?;
+    file.read_exact(&mut header).ok()?;
+    png_dimensions(&header)
+}
+
+/// Marks a cache file as recently used so trimming removes the oldest first.
+fn touch_cache_file(path: &Path) {
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
 fn trim_resized_texture_cache(directory: &Path) {
     const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
     const TARGET_CACHE_BYTES: u64 = 192 * 1024 * 1024;
@@ -219,8 +305,15 @@ fn trim_resized_texture_cache(directory: &Path) {
 
 impl AssetSource for MobileAssets {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let is_png = path.extension().and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
+        if is_png {
+            if let Some(cached) = self.read_cached_resize(path) {
+                return Ok(cached);
+            }
+        }
         let bytes = std::fs::read(path)?;
-        if path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("png")) {
+        if is_png {
             self.resize_png(path, bytes)
         } else {
             Ok(bytes)
@@ -228,8 +321,17 @@ impl AssetSource for MobileAssets {
     }
 }
 
+/// One extra output of a FaceTrack channel configured in `vtuberdroid-map.txt`.
+struct ExtraTarget {
+    channel: usize,
+    parameter_index: usize,
+    gain: f32,
+    offset: f32,
+}
+
 struct LoadedAvatar {
     model_dir: PathBuf,
+    model_key: String,
     runtime: mocari::ModelRuntime,
     animator: ModelAnimator,
     variants: Vec<(PathBuf, ExpressionPlayer)>,
@@ -237,10 +339,14 @@ struct LoadedAvatar {
     renderer: WgpuModelRenderer,
     transform: Matrix44,
     face_parameter_indices: [Option<usize>; 14],
+    extra_targets: Vec<ExtraTarget>,
     body_parameter_indices: [Option<usize>; 3],
     body_spring: [f32; 3],
     body_velocity: [f32; 3],
     model_physics_loaded: bool,
+    override_generation: u64,
+    part_overrides: Vec<(usize, f32)>,
+    parameter_overrides: Vec<(usize, f32)>,
 }
 
 struct Engine {
@@ -256,6 +362,7 @@ struct Engine {
     previous_face_target: [f32; 14],
     face_derivative: [f32; 14],
     physics_accumulator: f32,
+    overrides_saved_at: Instant,
 }
 
 impl Engine {
@@ -381,6 +488,7 @@ impl Engine {
             previous_face_target: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             face_derivative: [0.0; 14],
             physics_accumulator: 0.0,
+            overrides_saved_at: Instant::now(),
         })
     }
 
@@ -394,13 +502,29 @@ impl Engine {
         model_path: &Path,
     ) -> Result<LoadedAvatar, String> {
         let cache_dir = MODEL_CACHE_DIR.lock().ok().and_then(|directory| directory.clone());
-        let source = MobileAssets::new(
-            TEXTURE_SIDE.load(Ordering::Relaxed),
-            TEXTURE_BUDGET_MB.load(Ordering::Relaxed),
-            cache_dir,
-        );
-        let loaded = load_model_runtime_from_source(model_path, &source)
-            .map_err(|e| format!("model load failed: {e}"))?;
+        if let Some(directory) = cache_dir.as_ref() {
+            // The v1 cache was keyed by a hash of the whole PNG; v2 replaces it.
+            let _ = fs::remove_dir_all(directory.join("vtuberdroid-textures-v1"));
+        }
+        let budget_mb = TEXTURE_BUDGET_MB.load(Ordering::Relaxed);
+        let mut side = TEXTURE_SIDE.load(Ordering::Relaxed).clamp(128, 4096);
+        let mut source = MobileAssets::new(side, budget_mb, cache_dir.clone());
+        // If the decoded textures do not fit the memory budget, retry with a
+        // smaller texture side instead of failing to show the avatar at all.
+        let loaded = loop {
+            match load_model_runtime_from_source(model_path, &source) {
+                Ok(loaded) => break loaded,
+                Err(error) => {
+                    if source.budget_exceeded() && side > 256 {
+                        side = (side / 2).max(256);
+                        warn!("[engine] texture budget exceeded; retrying with max texture side {side}px");
+                        source = MobileAssets::new(side, budget_mb, cache_dir.clone());
+                        continue;
+                    }
+                    return Err(format!("model load failed: {error}"));
+                }
+            }
+        };
         let model_dir = loaded.model_dir().map(Path::to_path_buf)
             .or_else(|| model_path.parent().map(Path::to_path_buf))
             .ok_or_else(|| "model path has no parent directory".to_string())?;
@@ -423,6 +547,13 @@ impl Engine {
         } else {
             info!("[engine] model has no physics3.json; using face/head parameters only");
         }
+
+        // Publish the model's parts and parameters for the Android controls
+        // screen and restore the user's saved overrides for this model.
+        let model_key = compute_model_key(model_path);
+        load_saved_overrides(&model_key);
+        write_model_info(&runtime, model_path, &model_key);
+
         let textures = loaded.textures().iter().map(|texture| {
             texture_factory.create_rgba8_texture(
                 device,
@@ -493,7 +624,7 @@ impl Engine {
             &["ParamEyeRSmile", "EyeRSmile", "EyeRightSmile"],
             &["ParamCheek", "Cheek", "CheekPuff"],
         ];
-        let face_parameter_indices = face_parameter_aliases
+        let mut face_parameter_indices = face_parameter_aliases
             .map(|aliases| resolve_parameter_index(runtime.parameter_ids(), aliases));
         info!("[ModelDiagnostics] model={} parameter_count={} parameters={}",
             model_path.display(), runtime.parameter_ids().len(), runtime.parameter_ids().join(", "));
@@ -519,6 +650,36 @@ impl Engine {
                 None => warn!("[FaceTrack] Model does not expose {}; that tracking channel will be unavailable", id),
             }
         }
+
+        // Optional per-model map: <model folder>/vtuberdroid-map.txt. The first
+        // line for a channel replaces its default parameter; later lines for the
+        // same channel add extra outputs.
+        let mut extra_targets = Vec::new();
+        let map_path = model_dir.join("vtuberdroid-map.txt");
+        if let Ok(text) = fs::read_to_string(&map_path) {
+            let mut replaced = [false; FACE_CHANNEL_COUNT];
+            for entry in parse_face_map(&text) {
+                let aliases = [entry.parameter.as_str()];
+                match resolve_parameter_index(runtime.parameter_ids(), &aliases) {
+                    Some(parameter_index) => {
+                        if !replaced[entry.channel] {
+                            face_parameter_indices[entry.channel] = None;
+                            replaced[entry.channel] = true;
+                        }
+                        info!("[FaceTrack] custom map: {} -> {} (gain {}, offset {})",
+                            FACE_CHANNEL_NAMES[entry.channel], entry.parameter, entry.gain, entry.offset);
+                        extra_targets.push(ExtraTarget {
+                            channel: entry.channel,
+                            parameter_index,
+                            gain: entry.gain,
+                            offset: entry.offset,
+                        });
+                    }
+                    None => warn!("[FaceTrack] custom map ignored: model has no parameter {}", entry.parameter),
+                }
+            }
+        }
+
         let transform = fit_model_matrix(runtime.meshes(), width.max(1), height.max(1))
             .ok_or_else(|| "model contains no drawable geometry".to_string())?;
 
@@ -527,6 +688,7 @@ impl Engine {
 
         Ok(LoadedAvatar {
             model_dir,
+            model_key,
             runtime,
             animator,
             variants: Vec::new(),
@@ -534,10 +696,14 @@ impl Engine {
             renderer,
             transform,
             face_parameter_indices,
+            extra_targets,
             body_parameter_indices,
             body_spring: [0.0; 3],
             body_velocity: [0.0; 3],
             model_physics_loaded,
+            override_generation: 0,
+            part_overrides: Vec::new(),
+            parameter_overrides: Vec::new(),
         })
     }
 
@@ -695,8 +861,36 @@ impl Engine {
         }
     }
 
+    /// Re-resolves user overrides to parameter/part indices when they changed and
+    /// persists them (at most once per second) for the active model.
+    fn sync_overrides(&mut self) {
+        let generation = OVERRIDE_GENERATION.load(Ordering::Acquire);
+        if generation != self.avatar.override_generation {
+            self.avatar.override_generation = generation;
+            let (parts, parameters) = {
+                let runtime = &self.avatar.runtime;
+                let parts = lock(&PART_OVERRIDES).iter()
+                    .filter_map(|(id, value)| runtime.part_index(id).map(|index| (index, *value)))
+                    .collect::<Vec<_>>();
+                let parameters = lock(&PARAMETER_OVERRIDES).iter()
+                    .filter_map(|(id, value)| runtime.parameter_index(id).map(|index| (index, *value)))
+                    .collect::<Vec<_>>();
+                (parts, parameters)
+            };
+            self.avatar.part_overrides = parts;
+            self.avatar.parameter_overrides = parameters;
+        }
+        if OVERRIDES_DIRTY.load(Ordering::Relaxed)
+                && self.overrides_saved_at.elapsed() >= Duration::from_secs(1) {
+            OVERRIDES_DIRTY.store(false, Ordering::Relaxed);
+            self.overrides_saved_at = Instant::now();
+            save_overrides(&self.avatar.model_key);
+        }
+    }
+
     fn render_frame(&mut self, delta: f32) -> Result<(), String> {
         self.process_pending_commands();
+        self.sync_overrides();
         // Keep the Cubism frame order explicit so face tracking is applied before
         // physics. ModelAnimator::update() performs physics and mesh generation
         // internally; calling it here and then applying FaceTrack would advance
@@ -789,7 +983,7 @@ impl Engine {
         // silence. Otherwise the calibrated face-jaw channel is authoritative.
         let mouth_open = resolve_mouth_open(
             self.smoothed_face[7], lip_level, LIP_SYNC_ACTIVE.load(Ordering::Relaxed));
-        let values = [
+        let mut values = [
             yaw, pitch, roll,
             self.smoothed_face[3].clamp(-1.0, 1.0),
             self.smoothed_face[4].clamp(-1.0, 1.0),
@@ -803,6 +997,11 @@ impl Engine {
             self.smoothed_face[12].clamp(0.0, 1.0),
             self.smoothed_face[13].clamp(0.0, 1.0),
         ];
+        // User tuning (per-direction gain, dead zone, inversion). The defaults
+        // are the identity transform, so untuned behavior is unchanged.
+        for (position, value) in values.iter_mut().enumerate() {
+            *value = tune_channel(position, *value);
+        }
         for (position, (index, value)) in self.avatar.face_parameter_indices.iter()
                 .zip(values).enumerate() {
             // With no camera session, let the model's procedural blink run until
@@ -851,11 +1050,31 @@ impl Engine {
                 runtime.set_parameter_by_index(*parameter_index, value);
             }
         }
+        // Outputs configured through vtuberdroid-map.txt (custom parameter ids,
+        // gain and offset). They follow the same eyelid rule as the defaults.
+        for target in &self.avatar.extra_targets {
+            if !face_active && (target.channel == 5 || target.channel == 6)
+                    && self.smoothed_face[target.channel] > 0.5 {
+                continue;
+            }
+            runtime.set_parameter_by_index(
+                target.parameter_index,
+                values[target.channel] * target.gain + target.offset,
+            );
+        }
         // Independent wardrobe/accessory layers are applied after face tracking and
         // facial expressions. runtime.reset_parameters() at frame start prevents
         // additive exp3 values from accumulating between frames.
         for (_, variant) in &self.avatar.variants {
             variant.apply(runtime);
+        }
+        // User overrides from the model controls screen win over everything above:
+        // part opacity (hide/show any part) and fixed parameter values.
+        for (index, value) in &self.avatar.part_overrides {
+            runtime.set_part_opacity_by_index(*index, *value);
+        }
+        for (index, value) in &self.avatar.parameter_overrides {
+            runtime.set_parameter_by_index(*index, *value);
         }
         // Apply model-authored Cubism physics when the model includes physics3.json.
         let physics_step = 1.0 / PHYSICS_FPS.load(Ordering::Relaxed).clamp(10, 60) as f32;
@@ -970,6 +1189,246 @@ fn resolve_parameter_index(parameter_ids: &[String], aliases: &[&str]) -> Option
     None
 }
 
+/// Pure per-channel tuning used by the render loop (and unit tests).
+/// `deadzone` is a fraction of the channel's full scale (30 for head angles,
+/// 1 for everything else). Positive and negative values get separate gains.
+fn apply_tuning(
+    position: usize,
+    value: f32,
+    positive_gain: f32,
+    negative_gain: f32,
+    deadzone: f32,
+    invert: bool,
+) -> f32 {
+    if !value.is_finite() {
+        return value;
+    }
+    let full_scale = if position <= 2 { 30.0 } else { 1.0 };
+    let mut tuned = if invert { -value } else { value };
+    let threshold = deadzone.clamp(0.0, 0.5) * full_scale;
+    let magnitude = tuned.abs();
+    tuned = if magnitude <= threshold {
+        0.0
+    } else {
+        tuned.signum() * (magnitude - threshold)
+    };
+    tuned * if tuned >= 0.0 { positive_gain } else { negative_gain }
+}
+
+fn tune_channel(position: usize, value: f32) -> f32 {
+    let Some(settings) = CHANNEL_TUNING.get(position) else {
+        return value;
+    };
+    apply_tuning(
+        position,
+        value,
+        f32::from_bits(settings[0].load(Ordering::Relaxed)),
+        f32::from_bits(settings[1].load(Ordering::Relaxed)),
+        f32::from_bits(settings[2].load(Ordering::Relaxed)),
+        f32::from_bits(settings[3].load(Ordering::Relaxed)) > 0.5,
+    )
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct MapEntry {
+    channel: usize,
+    parameter: String,
+    gain: f32,
+    offset: f32,
+}
+
+/// Parses `vtuberdroid-map.txt`. Lines look like
+/// `mouth_open = MyMouthParam, gain=1.2, offset=0`; `#` starts a comment.
+fn parse_face_map(text: &str) -> Vec<MapEntry> {
+    let mut entries = Vec::new();
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((name, rest)) = line.split_once('=') else { continue; };
+        let name = name.trim().to_ascii_lowercase();
+        let Some(channel) = FACE_CHANNEL_NAMES.iter().position(|candidate| *candidate == name) else {
+            continue;
+        };
+        let mut tokens = rest.split(',');
+        let parameter = tokens.next().unwrap_or("").trim();
+        if parameter.is_empty() {
+            continue;
+        }
+        let mut gain = 1.0_f32;
+        let mut offset = 0.0_f32;
+        for token in tokens {
+            let Some((key, value)) = token.split_once('=') else { continue; };
+            let Ok(number) = value.trim().parse::<f32>() else { continue; };
+            if !number.is_finite() {
+                continue;
+            }
+            match key.trim().to_ascii_lowercase().as_str() {
+                "gain" | "scale" => gain = number.clamp(-10.0, 10.0),
+                "offset" => offset = number.clamp(-100.0, 100.0),
+                _ => {}
+            }
+        }
+        entries.push(MapEntry { channel, parameter: parameter.to_string(), gain, offset });
+    }
+    entries
+}
+
+fn valid_override_id(id: &str) -> bool {
+    !id.is_empty() && !id.chars().any(|c| matches!(c, '\t' | '\n' | '\r'))
+}
+
+fn serialize_overrides(
+    parts: &BTreeMap<String, f32>,
+    parameters: &BTreeMap<String, f32>,
+) -> String {
+    let mut output = String::new();
+    for (id, value) in parts {
+        if valid_override_id(id) {
+            output.push_str(&format!("P\t{id}\t{value}\n"));
+        }
+    }
+    for (id, value) in parameters {
+        if valid_override_id(id) {
+            output.push_str(&format!("R\t{id}\t{value}\n"));
+        }
+    }
+    output
+}
+
+fn parse_overrides(text: &str) -> (BTreeMap<String, f32>, BTreeMap<String, f32>) {
+    let mut parts = BTreeMap::new();
+    let mut parameters = BTreeMap::new();
+    for line in text.lines() {
+        let mut fields = line.splitn(3, '\t');
+        let (Some(kind), Some(id), Some(value)) = (fields.next(), fields.next(), fields.next()) else {
+            continue;
+        };
+        let Ok(value) = value.trim().parse::<f32>() else { continue; };
+        if !value.is_finite() || !valid_override_id(id) {
+            continue;
+        }
+        match kind {
+            "P" => { parts.insert(id.to_string(), value.clamp(0.0, 1.0)); }
+            "R" => { parameters.insert(id.to_string(), value); }
+            _ => {}
+        }
+    }
+    (parts, parameters)
+}
+
+fn json_escape(value: &str) -> String {
+    let mut output = String::with_capacity(value.len() + 2);
+    for ch in value.chars() {
+        match ch {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            c if (c as u32) < 0x20 => output.push_str(&format!("\\u{:04x}", c as u32)),
+            c => output.push(c),
+        }
+    }
+    output
+}
+
+fn json_number(value: f32) -> String {
+    if value.is_finite() {
+        format!("{value}")
+    } else {
+        "0".to_string()
+    }
+}
+
+fn compute_model_key(model_path: &Path) -> String {
+    let mut hasher = DefaultHasher::new();
+    model_path.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn state_directory() -> Option<PathBuf> {
+    lock(&STATE_DIR).clone()
+}
+
+fn overrides_file(key: &str) -> Option<PathBuf> {
+    state_directory().map(|directory| directory.join(format!("overrides-{key}.txt")))
+}
+
+fn write_atomically(path: &Path, contents: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, contents)?;
+    fs::rename(&temporary, path)
+}
+
+fn load_saved_overrides(key: &str) {
+    let (parts, parameters) = overrides_file(key)
+        .and_then(|path| fs::read_to_string(path).ok())
+        .map(|text| parse_overrides(&text))
+        .unwrap_or_default();
+    *lock(&PART_OVERRIDES) = parts;
+    *lock(&PARAMETER_OVERRIDES) = parameters;
+    OVERRIDE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    OVERRIDES_DIRTY.store(false, Ordering::Relaxed);
+}
+
+fn save_overrides(key: &str) {
+    let Some(path) = overrides_file(key) else { return; };
+    let text = serialize_overrides(&lock(&PART_OVERRIDES), &lock(&PARAMETER_OVERRIDES));
+    if let Err(error) = write_atomically(&path, &text) {
+        warn!("[engine] could not save model overrides: {error}");
+    }
+}
+
+/// Writes `model-info.json` (parts and parameters of the loaded model) to the
+/// state directory so the Android controls screen can list them.
+fn write_model_info(runtime: &mocari::ModelRuntime, model_path: &Path, key: &str) {
+    let Some(directory) = state_directory() else { return; };
+    let mut output = String::with_capacity(4096);
+    output.push_str("{\"model\":\"");
+    output.push_str(&json_escape(&model_path.display().to_string()));
+    output.push_str("\",\"model_key\":\"");
+    output.push_str(key);
+    output.push_str("\",\"parts\":[");
+    for (position, id) in runtime.part_ids().iter().enumerate() {
+        if position > 0 {
+            output.push(',');
+        }
+        output.push('"');
+        output.push_str(&json_escape(id));
+        output.push('"');
+    }
+    output.push_str("],\"parameters\":[");
+    for (position, info) in runtime.parameter_infos().enumerate() {
+        if position > 0 {
+            output.push(',');
+        }
+        output.push_str(&format!(
+            "{{\"id\":\"{}\",\"min\":{},\"max\":{},\"default\":{}}}",
+            json_escape(info.id()),
+            json_number(info.minimum()),
+            json_number(info.maximum()),
+            json_number(info.default()),
+        ));
+    }
+    output.push_str("]}");
+    if let Err(error) = write_atomically(&directory.join("model-info.json"), &output) {
+        warn!("[engine] could not write model info: {error}");
+    }
+}
+
+fn read_c_string(pointer: *const c_char) -> Option<String> {
+    if pointer.is_null() {
+        return None;
+    }
+    let value = unsafe { CStr::from_ptr(pointer) }.to_string_lossy().into_owned();
+    if value.trim().is_empty() { None } else { Some(value) }
+}
+
 #[cfg(test)]
 mod parameter_mapping_tests {
     use super::{
@@ -1067,6 +1526,105 @@ mod parameter_mapping_tests {
         accumulator += 1.0 / 60.0;
         assert_eq!(take_physics_steps(&mut accumulator, step), 1);
         assert!(accumulator < 0.0001);
+    }
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use std::collections::BTreeMap;
+
+    use super::{
+        MapEntry,
+        apply_tuning,
+        json_escape,
+        parse_face_map,
+        parse_overrides,
+        serialize_overrides,
+        valid_override_id,
+    };
+
+    #[test]
+    fn default_tuning_is_identity() {
+        assert_eq!(apply_tuning(0, 12.0, 1.0, 1.0, 0.0, false), 12.0);
+        assert_eq!(apply_tuning(0, -5.0, 1.0, 1.0, 0.0, false), -5.0);
+        assert_eq!(apply_tuning(5, 1.0, 1.0, 1.0, 0.0, false), 1.0);
+    }
+
+    #[test]
+    fn positive_and_negative_directions_have_separate_gains() {
+        assert_eq!(apply_tuning(1, 10.0, 2.0, 0.5, 0.0, false), 20.0);
+        assert_eq!(apply_tuning(1, -10.0, 2.0, 0.5, 0.0, false), -5.0);
+    }
+
+    #[test]
+    fn dead_zone_ignores_small_values_and_shifts_large_ones() {
+        assert_eq!(apply_tuning(3, 0.05, 1.0, 1.0, 0.1, false), 0.0);
+        assert!((apply_tuning(3, 0.3, 1.0, 1.0, 0.1, false) - 0.2).abs() < 1e-6);
+        // Head angles use a 30 degree full scale: 10% is 3 degrees.
+        assert_eq!(apply_tuning(0, 2.0, 1.0, 1.0, 0.1, false), 0.0);
+    }
+
+    #[test]
+    fn inversion_flips_the_sign_before_gain() {
+        assert!((apply_tuning(4, 0.4, 1.0, 1.0, 0.0, true) + 0.4).abs() < 1e-6);
+        assert_eq!(apply_tuning(4, 0.4, 2.0, 0.5, 0.0, true), -0.2);
+    }
+
+    #[test]
+    fn non_finite_values_pass_through_untouched() {
+        assert!(apply_tuning(0, f32::NAN, 2.0, 2.0, 0.1, true).is_nan());
+    }
+
+    #[test]
+    fn face_map_parses_ids_gain_and_offset_and_skips_bad_lines() {
+        let entries = parse_face_map(
+            "# comment\nhead_yaw = MyAngle, gain=-1.5, offset=2\nMOUTH_OPEN=ParamA\nbogus=X\nnoequals\nhead_pitch =\n",
+        );
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0],
+            MapEntry { channel: 0, parameter: "MyAngle".to_string(), gain: -1.5, offset: 2.0 },
+        );
+        assert_eq!(entries[1].channel, 7);
+        assert_eq!(entries[1].parameter, "ParamA");
+        assert_eq!(entries[1].gain, 1.0);
+        assert_eq!(entries[1].offset, 0.0);
+    }
+
+    #[test]
+    fn overrides_round_trip_through_the_state_file_format() {
+        let mut parts = BTreeMap::new();
+        parts.insert("Hat".to_string(), 0.0_f32);
+        parts.insert("Cape".to_string(), 1.0_f32);
+        let mut parameters = BTreeMap::new();
+        parameters.insert("ParamX".to_string(), 0.25_f32);
+        let text = serialize_overrides(&parts, &parameters);
+        let (parsed_parts, parsed_parameters) = parse_overrides(&text);
+        assert_eq!(parsed_parts, parts);
+        assert_eq!(parsed_parameters, parameters);
+    }
+
+    #[test]
+    fn invalid_override_lines_are_ignored_and_part_values_are_clamped() {
+        let (parts, parameters) = parse_overrides("P\t\t1\nX\tA\t1\nP\tA\tnan\nP\tB\t5\nbad line\n");
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts.get("B"), Some(&1.0));
+        assert!(parameters.is_empty());
+    }
+
+    #[test]
+    fn override_ids_reject_separators() {
+        assert!(valid_override_id("ParamHat"));
+        assert!(!valid_override_id(""));
+        assert!(!valid_override_id("a\tb"));
+        assert!(!valid_override_id("a\nb"));
+    }
+
+    #[test]
+    fn json_strings_are_escaped() {
+        assert_eq!(json_escape("a\"b\\c\n"), "a\\\"b\\\\c\\n");
+        assert_eq!(json_escape("\u{1}"), "\\u0001");
+        assert_eq!(json_escape("plain"), "plain");
     }
 }
 
@@ -1214,6 +1772,10 @@ pub extern "C" fn vtuber_engine_run(
                 thread::sleep(frame_interval - elapsed);
             }
         }
+        // Persist any override change made in the last second before stopping.
+        if OVERRIDES_DIRTY.swap(false, Ordering::Relaxed) {
+            save_overrides(&engine.avatar.model_key);
+        }
         Ok::<(), String>(())
     }));
 
@@ -1342,4 +1904,79 @@ pub extern "C" fn vtuber_engine_set_texture_config(
     TEXTURE_BUDGET_MB.store(memory_budget_mb.clamp(8, 256), Ordering::Relaxed);
     RENDER_FPS.store(render_fps.clamp(10, 60), Ordering::Relaxed);
     PHYSICS_FPS.store(physics_fps.clamp(10, 60), Ordering::Relaxed);
+}
+
+/// Directory where the engine keeps `model-info.json` and per-model overrides.
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_state_directory(path: *const c_char) {
+    let Some(value) = read_c_string(path) else { return; };
+    let directory = PathBuf::from(value);
+    let _ = fs::create_dir_all(&directory);
+    *lock(&STATE_DIR) = Some(directory);
+}
+
+/// Sets gains, dead zone and inversion for one face channel (live, no restart).
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_channel_tuning(
+    channel: u32,
+    positive_gain: f32,
+    negative_gain: f32,
+    deadzone: f32,
+    invert: bool,
+) {
+    let Some(settings) = CHANNEL_TUNING.get(channel as usize) else { return; };
+    if positive_gain.is_finite() {
+        settings[0].store(positive_gain.clamp(0.0, 4.0).to_bits(), Ordering::Relaxed);
+    }
+    if negative_gain.is_finite() {
+        settings[1].store(negative_gain.clamp(0.0, 4.0).to_bits(), Ordering::Relaxed);
+    }
+    if deadzone.is_finite() {
+        settings[2].store(deadzone.clamp(0.0, 0.5).to_bits(), Ordering::Relaxed);
+    }
+    let flag = if invert { 1.0_f32 } else { 0.0_f32 };
+    settings[3].store(flag.to_bits(), Ordering::Relaxed);
+}
+
+/// Forces a part's opacity (0.0 hides it, 1.0 shows it); `enabled == false`
+/// removes the override so the model's own value is used again.
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_part_opacity(id: *const c_char, value: f32, enabled: bool) {
+    let Some(id) = read_c_string(id) else { return; };
+    if !valid_override_id(&id) { return; }
+    {
+        let mut parts = lock(&PART_OVERRIDES);
+        if enabled && value.is_finite() {
+            parts.insert(id, value.clamp(0.0, 1.0));
+        } else {
+            parts.remove(&id);
+        }
+    }
+    OVERRIDE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    OVERRIDES_DIRTY.store(true, Ordering::Relaxed);
+}
+
+/// Fixes a Cubism parameter to a value; `enabled == false` releases it.
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_parameter_override(id: *const c_char, value: f32, enabled: bool) {
+    let Some(id) = read_c_string(id) else { return; };
+    if !valid_override_id(&id) { return; }
+    {
+        let mut parameters = lock(&PARAMETER_OVERRIDES);
+        if enabled && value.is_finite() {
+            parameters.insert(id, value);
+        } else {
+            parameters.remove(&id);
+        }
+    }
+    OVERRIDE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    OVERRIDES_DIRTY.store(true, Ordering::Relaxed);
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_clear_overrides() {
+    lock(&PART_OVERRIDES).clear();
+    lock(&PARAMETER_OVERRIDES).clear();
+    OVERRIDE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    OVERRIDES_DIRTY.store(true, Ordering::Relaxed);
 }
