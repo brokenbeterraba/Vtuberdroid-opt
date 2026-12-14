@@ -105,11 +105,15 @@ public final class MainActivity extends Activity {
     }
 
     private void showCameraResolutionSetup() {
-        final String[] profiles = {"Economia de bateria", "Desempenho", "Qualidade"};
+        final String[] profiles = {
+                AppSettings.text(this, "Economia de bateria"),
+                AppSettings.text(this, "Desempenho"),
+                AppSettings.text(this, "Qualidade")
+        };
         final String[] descriptions = {
-                "Economia de bateria\nMenor resolução de rastreamento, captura/renderização a 15 FPS, física a 30 FPS e texturas de até 240 px.",
-                "Desempenho\nCaptura reduzida para buscar 60 FPS, física a 30 FPS e texturas de até 512 px. Os pontos da prévia podem ser ajustados em Avançado.",
-                "Qualidade\nUsa a maior resolução de câmera identificada e busca 60 FPS, mantendo o limite de textura configurado."
+                AppSettings.text(this, "Economia de bateria\nMenor resolução de rastreamento, captura/renderização a 15 FPS, física a 30 FPS e texturas de até 240 px."),
+                AppSettings.text(this, "Desempenho\nCaptura reduzida para buscar 60 FPS, física a 30 FPS e texturas de até 512 px. Os pontos da prévia podem ser ajustados em Avançado."),
+                AppSettings.text(this, "Qualidade\nUsa a maior resolução de câmera identificada e busca 60 FPS, mantendo o limite de textura configurado.")
         };
         final int[] selected = {1};
         String current = AppSettings.string(this, AppSettings.TRACKING_PROFILE, "performance");
