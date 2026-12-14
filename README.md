@@ -29,7 +29,7 @@ Alpha means that features and device compatibility are still being tested. A suc
 - Texture size and texture-memory budget controls.
 - Per-model visibility and parameter controls where model metadata supports them.
 - FaceTrack diagnostics and log export.
-- English, French, Spanish, and Portuguese interface localization (coverage is being expanded).
+- English, French, Spanish, and Portuguese locale selection; translated coverage is partial and some screens still need translation.
 
 ## Device targets
 
