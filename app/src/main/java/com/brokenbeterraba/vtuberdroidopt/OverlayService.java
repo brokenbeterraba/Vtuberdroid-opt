@@ -355,14 +355,17 @@ public final class OverlayService extends Service {
             } else if (!faceBaselineReady) {
                 publishCameraStatus("CALIBRATING",
                         "FaceTrack detectou um rosto; concluindo a calibração neutra antes de liberar o personagem.");
-            } else if (healthInferenceFps < 8.0) {
-                publishCameraStatus("DEGRADED", String.format(java.util.Locale.US,
-                        "Rastreamento ativo, mas lento: captura=%.1ffps; inferência=%.1ffps; descartes=%.0f%%. Reduza a resolução ou use o perfil Desempenho.",
-                        measuredCameraFps, healthInferenceFps, measuredDropPercent));
-                cameraRecoveryAttempts = 0;
             } else if (!nativeLoaded || !overlayAdded || renderThread == null || !renderThread.isAlive()) {
                 publishCameraStatus("RENDER_INITIALIZING",
                         "Câmera e FaceTrack estão prontos; aguardando o motor Live2D e a janela flutuante.");
+            } else if (healthInferenceFps < 8.0) {
+                // Low-end phones may deliver a valid, continuous face stream below
+                // 8 FPS. It is degraded performance, not a failed startup: the
+                // timestamps above already prove recent inference and face results.
+                publishCameraStatus("DEGRADED", String.format(java.util.Locale.US,
+                        "Rastreamento funcional em baixa taxa: captura=%.1ffps; inferência=%.1ffps; descartes=%.0f%%; JNI=pronto; overlay=true; render=true",
+                        measuredCameraFps, healthInferenceFps, measuredDropPercent));
+                cameraRecoveryAttempts = 0;
             } else {
                 publishCameraStatus("OK", String.format(java.util.Locale.US,
                         "Câmera + MediaPipe + rosto OK; captura=%.1ffps; rastreio=%.1ffps; descartes=%.0f%%; delegate=%s; JNI=%s; overlay=%s; render=%s",
