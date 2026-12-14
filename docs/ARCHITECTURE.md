@@ -38,6 +38,14 @@ O Face Landmarker fornece 478 landmarks e 52 categorias de blendshape, além da 
 
 O código usa uma calibração neutra inicial de blendshapes por sessão. Para obter melhor referência, o usuário deve ativar a câmera olhando para frente e com expressão relaxada.
 
+### Suavização temporal e rotação
+
+A ponte JNI usa uma sequência ímpar/par para publicar um conjunto consistente dos 14 canais. O motor Rust utiliza essa sequência para detectar quando chegou uma nova amostra de inferência. A velocidade das expressões é calculada usando o tempo monotônico entre resultados do FaceLandmarker, não o intervalo do renderizador. O renderizador usa seu próprio delta apenas para interpolar o valor filtrado. Os canais de cabeça, olhar, pálpebras, boca e expressão usam respostas diferentes para manter a cabeça responsiva sem deixar sobrancelhas/sorriso saltarem a cada resultado de baixa frequência.
+
+A câmera fornece frameRotation ao FaceLandmarker como metadado de rotação; a conversão de pose existente aplica a compensação correspondente. Se um quadro retornar uma matriz facial inválida, o serviço mantém a última pose válida e ainda aproveita os blendshapes válidos daquele quadro. Isso evita um retorno instantâneo da cabeça à posição neutra por causa de uma única matriz inválida.
+
+A correção de visibilidade das pálpebras agora é limitada e a opção de vincular olhos em cabeça virada é desativada por padrão. Quando habilitada, ela aproxima os dois olhos da média de suas aberturas, sem forçar ambos a adotar o valor mais aberto. Os testes automatizados verificam essa limitação e a separação entre relógio de inferência e relógio de renderização.
+
 O mapeamento para parâmetros Cubism depende do avatar. O código procura parâmetros conhecidos, como rotação da cabeça, olhos, olhar, boca, sobrancelhas e bochechas; modelos que não tenham IDs compatíveis podem não reagir a todos os controles. Não é correto prometer que qualquer modelo terá todas as expressões.
 
 ## 4. Motor Live2D: origem e renderização

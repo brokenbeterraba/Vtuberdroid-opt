@@ -15,7 +15,10 @@ final class FaceOcclusionMath {
         }
         float ownOcclusion = clamp((0.65f - ownVisibility) / 0.45f, 0.0f, 1.0f);
         float otherReliability = clamp((otherVisibility - 0.45f) / 0.40f, 0.0f, 1.0f);
-        float blend = ownOcclusion * otherReliability;
+        // Do not copy the fully visible eye into the occluded eye. Perspective
+        // and partial eyelid visibility can make the visible score unrepresentative;
+        // a small bounded correction removes only the strongest one-sided spikes.
+        float blend = ownOcclusion * otherReliability * 0.25f;
         return ownValue + (otherValue - ownValue) * blend;
     }
 
@@ -33,6 +36,22 @@ final class FaceOcclusionMath {
                         leftVisibility, rightVisibility), 0.0f, 1.0f),
                 clamp(borrowFromVisibleEye(originalRight, originalLeft,
                         rightVisibility, leftVisibility), 0.0f, 1.0f)
+        };
+    }
+
+    /**
+     * Optional turned-head linking moves both eyes only partway toward their
+     * average. It never forces the more-closed eye all the way to the more-open
+     * eye, which previously produced a wide-eyed look on a single noisy frame.
+     */
+    static float[] linkTowardAverage(float leftOpen, float rightOpen, float amount) {
+        float left = clamp(leftOpen, 0.0f, 1.0f);
+        float right = clamp(rightOpen, 0.0f, 1.0f);
+        float blend = clamp(amount, 0.0f, 1.0f) * 0.35f;
+        float average = (left + right) * 0.5f;
+        return new float[] {
+                left + (average - left) * blend,
+                right + (average - right) * blend
         };
     }
 
