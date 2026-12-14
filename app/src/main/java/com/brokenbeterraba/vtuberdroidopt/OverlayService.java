@@ -95,6 +95,8 @@ public final class OverlayService extends Service {
     static final String ACTION_STOP_EXPRESSIONS = "vtuberdroid.STOP_EXPRESSIONS";
     static final String ACTION_STOP_MOTIONS = "vtuberdroid.STOP_MOTIONS";
     static final String ACTION_VARIANT = "vtuberdroid.VARIANT";
+    static final String ACTION_PART_VISIBILITY = "vtuberdroid.PART_VISIBILITY";
+    static final String EXTRA_PART_ID = "part_id";
     static final String EXTRA_ASSET_PATH = "asset_path";
     static final String EXTRA_MODEL = "model_path";
     static final String EXTRA_SCALE = "scale";
@@ -105,6 +107,7 @@ public final class OverlayService extends Service {
     private static final int NOTIFICATION_ID = 4107;
 
     private volatile boolean nativeLoaded;
+    private volatile boolean nativeYuvConverterUnavailable;
     private volatile long cameraGeneration;
     private volatile int appliedTextureSide = -1;
     private volatile int appliedTextureBudgetMb = -1;
@@ -171,6 +174,7 @@ public final class OverlayService extends Service {
     private native void nativeStopExpressions();
     private native void nativeStopMotions();
     private native void nativeSetVariant(String path, boolean enabled);
+    private native void nativeSetPartVisibility(String partId, boolean visible);
     private native void nativeSetCacheDirectory(String path);
     private native void nativeSetFaceTracking(boolean enabled, float yaw, float pitch, float roll,
                                               float leftEyeOpen, float rightEyeOpen,
@@ -179,6 +183,13 @@ public final class OverlayService extends Service {
                                               float eyeSquintLeft, float eyeSquintRight,
                                               float cheekPuff, float smoothing);
     private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb, int renderFps, int physicsFps);
+    private native boolean nativeConvertYuv420ToBitmap(
+            ByteBuffer y, ByteBuffer u, ByteBuffer v,
+            int sourceWidth, int sourceHeight, int targetWidth, int targetHeight,
+            int yRowStride, int yPixelStride,
+            int uRowStride, int uPixelStride, int vRowStride, int vPixelStride,
+            int yPosition, int uPosition, int vPosition,
+            int yLimit, int uLimit, int vLimit, Bitmap output);
 
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
@@ -246,7 +257,12 @@ public final class OverlayService extends Service {
     private long lastDiagnosticsCameraFrames;
     private long lastDiagnosticsInferenceFrames;
     private long lastDiagnosticsDroppedFrames;
-    private final Handler diagnosticsHandler = new Handler(Looper.getMainLooper());
+    private HandlerThread diagnosticsThread;
+    private Handler diagnosticsHandler;
+    private final Object cameraStatusLogLock = new Object();
+    private String lastCameraStatusLogged;
+    private String lastCameraStatusBroadcast;
+    private long lastCameraStatusBroadcastAtMs;
     private final Runnable runtimeDiagnostics = new Runnable() {
         @Override public void run() {
             long wall = SystemClock.elapsedRealtime();
@@ -282,7 +298,7 @@ public final class OverlayService extends Service {
                     dropPercent, cameraFps, inferenceFps, lastCameraFrameWidth, lastCameraFrameHeight,
                     lastInferenceFrameWidth, lastInferenceFrameHeight, lastFrameConversionDurationMs,
                     lastInferenceDurationMs, faceLandmarkerGpuActive ? "GPU" : "CPU"));
-            diagnosticsHandler.postDelayed(this, 15000L);
+            diagnosticsHandler.postDelayed(this, 30000L);
         }
     };
     private final Handler cameraHealthHandler = new Handler(Looper.getMainLooper());
@@ -498,14 +514,30 @@ public final class OverlayService extends Service {
     }
 
     private void publishCameraStatus(String state, String detail) {
+        boolean logTransition;
+        boolean broadcastUpdate;
+        long now = SystemClock.elapsedRealtime();
+        synchronized (cameraStatusLogLock) {
+            logTransition = !state.equals(lastCameraStatusLogged);
+            if (logTransition) lastCameraStatusLogged = state;
+            broadcastUpdate = !state.equals(lastCameraStatusBroadcast)
+                    || now - lastCameraStatusBroadcastAtMs >= 5000L;
+            if (broadcastUpdate) {
+                lastCameraStatusBroadcast = state;
+                lastCameraStatusBroadcastAtMs = now;
+            }
+        }
+        if (!broadcastUpdate && !logTransition) return;
         Intent status = new Intent("com.brokenbeterraba.vtuberdroidopt.CAMERA_STATUS");
         status.setPackage(getPackageName());
         status.putExtra("state", state);
         status.putExtra("detail", detail);
         status.putExtra("frames", lastCameraFrameTimestamp);
         status.putExtra("face", lastFaceResultTimestamp);
-        sendBroadcast(status);
-        VtuberLog.i("CameraHealth", state + ": " + detail);
+        if (broadcastUpdate) sendBroadcast(status);
+        // The health UI refreshes at most every five seconds; persistent logs
+        // record only state transitions instead of identical two-second probes.
+        if (logTransition) VtuberLog.i("CameraHealth", state + ": " + detail);
     }
 
     @Override
@@ -561,7 +593,11 @@ public final class OverlayService extends Service {
         };
         registerComponentCallbacks(orientationCallbacks);
         createNotificationChannel();
-        diagnosticsHandler.postDelayed(runtimeDiagnostics, 10000L);
+        diagnosticsThread = new HandlerThread("vt-runtime-diagnostics",
+                android.os.Process.THREAD_PRIORITY_LOWEST);
+        diagnosticsThread.start();
+        diagnosticsHandler = new Handler(diagnosticsThread.getLooper());
+        diagnosticsHandler.postDelayed(runtimeDiagnostics, 15000L);
         cameraDesiredEnabled = AppSettings.bool(this, AppSettings.CAMERA_ENABLED, false);
         touchGazeEnabled = getSharedPreferences("vtuberdroid_touch", MODE_PRIVATE)
                 .getBoolean("gaze_enabled", false);
@@ -759,6 +795,15 @@ public final class OverlayService extends Service {
             } else {
                 VtuberLog.w("ModelVariant", "Variant request ignored: engine or model asset unavailable");
             }
+        } else if (ACTION_PART_VISIBILITY.equals(action)) {
+            String partId = intent.getStringExtra(EXTRA_PART_ID);
+            boolean visible = intent.getBooleanExtra(EXTRA_ENABLED, true);
+            if (nativeLoaded && isSafePartId(partId)) {
+                nativeSetPartVisibility(partId, visible);
+                VtuberLog.i("ModelPart", (visible ? "Visible: " : "Hidden: ") + partId);
+            } else {
+                VtuberLog.w("ModelPart", "Part visibility request ignored: invalid ID or native engine unavailable");
+            }
         } else if (ACTION_MOTION.equals(action)) {
             String path = intent.getStringExtra(EXTRA_ASSET_PATH);
             if (nativeLoaded && path != null && isAssetInsideActiveModel(path)) {
@@ -952,6 +997,12 @@ public final class OverlayService extends Service {
         for (String path : selected) {
             if (isAssetInsideActiveModel(path)) nativeSetVariant(path, true);
             else VtuberLog.w("ModelVariant", "Saved variant skipped because it is outside the selected model: " + path);
+        }
+        Set<String> hiddenParts = new HashSet<>(getSharedPreferences("vtuberdroid_parts", MODE_PRIVATE)
+                .getStringSet(key, Collections.emptySet()));
+        for (String partId : hiddenParts) {
+            if (isSafePartId(partId)) nativeSetPartVisibility(partId, false);
+            else VtuberLog.w("ModelPart", "Saved part visibility skipped because its ID is invalid");
         }
         String expressionKey = key + ":face_expression";
         String savedFaceExpression = getSharedPreferences("vtuberdroid_models", MODE_PRIVATE)
@@ -1352,37 +1403,62 @@ public final class OverlayService extends Service {
             final int wantedHeight = AppSettings.cameraHeight(this);
             final Size chosen;
             if (wantedWidth <= 0 || wantedHeight <= 0) {
-                // "Original" means a conventional real-time video stream, not the
-                // largest still-like or square output exposed by the camera HAL.
-                // Prefer a landscape 16:9/4:3 preview at or below 1080p.
+                // "Original" means the largest useful real-time input for FaceTrack.
+                // The model input is capped at 640x480, so larger Camera2 streams
+                // only add bandwidth and CPU conversion cost.
                 java.util.ArrayList<Size> normalVideoSizes = new java.util.ArrayList<>();
                 for (Size candidate : supportedSizes) {
-                    double ratio = (double) candidate.getWidth() / Math.max(1, candidate.getHeight());
-                    long area = (long) candidate.getWidth() * candidate.getHeight();
-                    if (ratio >= 1.25 && ratio <= 2.0 && area <= 1920L * 1080L) {
+                    double ratio = (double) Math.max(candidate.getWidth(), candidate.getHeight())
+                            / Math.max(1, Math.min(candidate.getWidth(), candidate.getHeight()));
+                    if (ratio >= 1.25 && ratio <= 2.0
+                            && CameraSizeMath.isWithinSourceLimit(candidate.getWidth(), candidate.getHeight())) {
                         normalVideoSizes.add(candidate);
                     }
                 }
                 if (normalVideoSizes.isEmpty()) {
                     for (Size candidate : supportedSizes) {
-                        long area = (long) candidate.getWidth() * candidate.getHeight();
-                        if (area <= 1920L * 1080L) normalVideoSizes.add(candidate);
+                        if (CameraSizeMath.isWithinSourceLimit(candidate.getWidth(), candidate.getHeight())) {
+                            normalVideoSizes.add(candidate);
+                        }
                     }
                 }
-                chosen = Collections.max(normalVideoSizes.isEmpty() ? supportedSizes : normalVideoSizes,
-                        Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight()));
-                VtuberLog.i("Camera", "Original profile selected a normal video stream from "
+                if (normalVideoSizes.isEmpty()) {
+                    // No stream fits the requested inference budget. Use the
+                    // smallest available stream rather than opening a multi-megapixel one.
+                    chosen = Collections.min(supportedSizes,
+                            Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight()));
+                } else {
+                    chosen = Collections.max(normalVideoSizes,
+                            Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight()));
+                }
+                VtuberLog.i("Camera", "Original profile selected a stream within the 640x480 FaceTrack budget from "
                         + supportedSizes.size() + " supported YUV sizes");
             } else {
                 final double targetAspect = (double) wantedWidth / wantedHeight;
                 final double targetArea = (double) wantedWidth * wantedHeight;
-                chosen = Collections.min(supportedSizes, Comparator.comparingDouble(size -> {
-                    double aspectDifference = Math.abs((double) size.getWidth()
-                            / Math.max(1, size.getHeight()) - targetAspect);
-                    double areaRatio = (double) size.getWidth() * size.getHeight() / targetArea;
-                    double areaPenalty = Math.abs(Math.log(Math.max(0.01, areaRatio)));
-                    return areaPenalty * 0.65 + aspectDifference * 0.80;
-                }));
+                java.util.ArrayList<Size> withinInferenceBudget = new java.util.ArrayList<>();
+                for (Size candidate : supportedSizes) {
+                    if (CameraSizeMath.isWithinSourceLimit(candidate.getWidth(), candidate.getHeight())) {
+                        withinInferenceBudget.add(candidate);
+                    }
+                }
+                if (withinInferenceBudget.isEmpty()) {
+                    // No camera output fits the inference budget. Minimize source
+                    // bandwidth and let the bounded converter resize it once.
+                    chosen = Collections.min(supportedSizes,
+                            Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight()));
+                    VtuberLog.w("Camera", "No YUV camera output fits the 640x480 FaceTrack source budget; selected the smallest available stream");
+                } else {
+                    // Filter first, score second: an exact-aspect 720p stream must
+                    // never beat a slightly different 480p stream on quality.
+                    chosen = Collections.min(withinInferenceBudget, Comparator.comparingDouble(size -> {
+                        double aspectDifference = Math.abs((double) size.getWidth()
+                                / Math.max(1, size.getHeight()) - targetAspect);
+                        double areaRatio = (double) size.getWidth() * size.getHeight() / targetArea;
+                        double areaPenalty = Math.abs(Math.log(Math.max(0.01, areaRatio)));
+                        return areaPenalty * 0.65 + aspectDifference * 0.80;
+                    }));
+                }
             }
             Integer sensor = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
             cameraSensorOrientation = sensor == null ? 0 : sensor;
@@ -1397,7 +1473,9 @@ public final class OverlayService extends Service {
             // This lets MediaPipe wrap the camera Image directly, skipping CPU YUV conversion.
             Size[] rgbaSizes = map.getOutputSizes(android.graphics.ImageFormat.FLEX_RGBA_8888);
             boolean exactRgbaSize = false;
-            if (rgbaSizes != null) {
+            // Keep GPU/RGBA wrapping for small inputs only. High-resolution camera
+            // frames use the existing YUV path, which downsamples inference to 640x480.
+            if (rgbaSizes != null && chosen.getWidth() <= 640 && chosen.getHeight() <= 480) {
                 for (Size rgbaSize : rgbaSizes) {
                     if (rgbaSize.getWidth() == chosen.getWidth()
                             && rgbaSize.getHeight() == chosen.getHeight()) {
@@ -1412,8 +1490,9 @@ public final class OverlayService extends Service {
             final ImageReader reader = ImageReader.newInstance(
                     chosen.getWidth(), chosen.getHeight(), cameraImageFormat, 2);
             imageReader = reader;
-            VtuberLog.i("Camera", "Frame input format="
-                    + (exactRgbaSize ? "RGBA direct MediaImage" : "YUV conversion fallback"));
+            VtuberLog.i("Camera", "Face inference input="
+                    + (exactRgbaSize ? "RGBA direct (<=640x480)" : "YUV resized to max 640x480")
+                    + "; camera stream=" + chosen.getWidth() + "x" + chosen.getHeight());
             final AtomicBoolean faceFrameInFlight = new AtomicBoolean(false);
             final CameraFrameBuffer frameBuffer = new CameraFrameBuffer();
             // Prefer GPU inference where supported, but keep a CPU options set
@@ -1997,9 +2076,6 @@ public final class OverlayService extends Service {
         }
 
         List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
-        FaceTrackDiagnostics.publishFace(landmarks, AppSettings.maxTrackingLandmarks(this), blend,
-                frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight, yaw, pitch, roll);
-
         String profile = AppSettings.string(this, AppSettings.RECENTER_PROFILE, "lost");
         long interval = "2".equals(profile) ? 2000L : "5".equals(profile) ? 5000L
                 : "10".equals(profile) ? 10000L : Long.MAX_VALUE;
@@ -2043,8 +2119,14 @@ public final class OverlayService extends Service {
         roll = AppSettings.bool(this, AppSettings.HEAD_ROLL_ENABLED, true)
                 ? clamp((roll - faceBaseRoll) * headGain, -60.0f, 60.0f) : 0.0f;
 
-        float blinkLeft = score(blend, "eyeBlinkLeft");
-        float blinkRight = score(blend, "eyeBlinkRight");
+        float neutralBlinkLeft = expressionBaselineReady
+                ? neutralBlendshapeBaseline.getOrDefault("eyeBlinkLeft", 0.0f) : 0.0f;
+        float neutralBlinkRight = expressionBaselineReady
+                ? neutralBlendshapeBaseline.getOrDefault("eyeBlinkRight", 0.0f) : 0.0f;
+        float blinkLeft = FaceExpressionMath.normalizeBlinkScore(
+                score(blend, "eyeBlinkLeft"), neutralBlinkLeft);
+        float blinkRight = FaceExpressionMath.normalizeBlinkScore(
+                score(blend, "eyeBlinkRight"), neutralBlinkRight);
         float squintLeft = expressionScore(blend, "eyeSquintLeft");
         float squintRight = expressionScore(blend, "eyeSquintRight");
         float leftEyeVisibility = eyeVisibility(landmarks, 362, 385, 387, 263, 373, 380);
@@ -2141,12 +2223,16 @@ public final class OverlayService extends Service {
                         + expressionScore(blend, "cheekSquintRight")) * 0.5f)
                 * expressionGain, 0.0f, 1.0f);
 
+        FaceTrackDiagnostics.publishFace(landmarks, AppSettings.maxTrackingLandmarks(this), blend,
+                frameRotation, lastInferenceFrameWidth, lastInferenceFrameHeight,
+                yaw, pitch, roll, leftEyeOpen, rightEyeOpen);
+
         updateNativeFaceTracking(true, yaw, pitch, roll,
                 leftEyeOpen, rightEyeOpen, gazeX, gazeY, mouthOpen,
                 mouthForm, browLeft, browRight, squintLeft, squintRight,
                 cheekPuff, AppSettings.smoothing(this));
 
-        if (now - lastFaceDiagnosticsTimestamp >= 1500L) {
+        if (now - lastFaceDiagnosticsTimestamp >= 5000L) {
             lastFaceDiagnosticsTimestamp = now;
             VtuberLog.i("FaceTrack", String.format(java.util.Locale.US,
                     "pose=(%.1f,%.1f,%.1f) matrix3x3=[%.3f,%.3f,%.3f;%.3f,%.3f,%.3f;%.3f,%.3f,%.3f] inputRotation=%d physical=%d display=%d delegate=%s gaze=(%.2f,%.2f) eyeVisibility=(%.2f,%.2f) blink=(%.2f,%.2f) jaw=%.2f mouthGeom=%.2f blendshapes=%s smile=%.2f frown=%.2f press=%.2f sneer=%.2f brow=(%.2f,%.2f) squint=(%.2f,%.2f) baseline=%s",
@@ -2255,10 +2341,39 @@ public final class OverlayService extends Service {
         int yBase = yBuffer.position(), uBase = uBuffer.position(), vBase = vBuffer.position();
         int yLimit = yBuffer.limit(), uLimit = uBuffer.limit(), vLimit = vBuffer.limit();
         int yStride = planes[0].getRowStride();
+        int yPixelStride = planes[0].getPixelStride();
         int uvStride = planes[1].getRowStride();
         int uvPixelStride = planes[1].getPixelStride();
         int vStride = planes[2].getRowStride();
         int vPixelStride = planes[2].getPixelStride();
+
+        // Convert the camera's direct YUV planes straight into a Bitmap pixel
+        // buffer in native code. This removes the Java per-pixel loop, the
+        // reusable int[] staging buffer and the subsequent Bitmap copy.
+        // Keep the proven Java implementation below as a compatibility fallback.
+        if (nativeLoaded && !nativeYuvConverterUnavailable
+                && yBuffer.isDirect() && uBuffer.isDirect() && vBuffer.isDirect()) {
+            Bitmap output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            boolean converted = false;
+            try {
+                converted = nativeConvertYuv420ToBitmap(
+                        yBuffer, uBuffer, vBuffer,
+                        sourceWidth, sourceHeight, width, height,
+                        yStride, yPixelStride, uvStride, uvPixelStride, vStride, vPixelStride,
+                        yBase, uBase, vBase, yLimit, uLimit, vLimit, output);
+            } catch (Throwable error) {
+                nativeYuvConverterUnavailable = true;
+                VtuberLog.w("Camera", "Native YUV conversion unavailable; using Java fallback: "
+                        + error.getClass().getSimpleName());
+            }
+            if (converted) return output;
+            recycleCameraFrame(output);
+            if (!nativeYuvConverterUnavailable) {
+                nativeYuvConverterUnavailable = true;
+                VtuberLog.w("Camera", "Native YUV conversion rejected this camera buffer; using Java fallback for this session");
+            }
+        }
+
         reusable.ensureSize(width, height);
         int[] pixels = reusable.pixels;
 
@@ -2271,7 +2386,7 @@ public final class OverlayService extends Service {
             int vvRow = vBase + (sourceY >> 1) * vStride;
             for (int col = 0; col < width; col++) {
                 int sourceX = Math.min(sourceWidth - 1, col * sourceWidth / width);
-                int yi = yRow + sourceX;
+                int yi = yRow + sourceX * yPixelStride;
                 int ui = uvRow + (sourceX >> 1) * uvPixelStride;
                 int vi = vvRow + (sourceX >> 1) * vPixelStride;
                 if (yi >= yLimit || ui >= uLimit || vi >= vLimit) return null;
@@ -2578,6 +2693,15 @@ public final class OverlayService extends Service {
                 lastEyeSquintLeft, lastEyeSquintRight, lastCheekPuff, lastFaceSmoothing);
     }
 
+    private static boolean isSafePartId(String partId) {
+        if (partId == null || partId.isEmpty() || partId.length() > 128) return false;
+        for (int i = 0; i < partId.length(); i++) {
+            char c = partId.charAt(i);
+            if (Character.isISOControl(c)) return false;
+        }
+        return true;
+    }
+
     private Notification buildNotification() {
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -2636,7 +2760,12 @@ public final class OverlayService extends Service {
             displayRotationListener = null;
             displayManager = null;
         }
-        diagnosticsHandler.removeCallbacks(runtimeDiagnostics);
+        if (diagnosticsHandler != null) diagnosticsHandler.removeCallbacks(runtimeDiagnostics);
+        if (diagnosticsThread != null) {
+            diagnosticsThread.quitSafely();
+            diagnosticsThread = null;
+            diagnosticsHandler = null;
+        }
         if (faceOrientationListener != null) {
             faceOrientationListener.disable();
             faceOrientationListener = null;

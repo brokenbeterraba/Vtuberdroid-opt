@@ -2,14 +2,14 @@ use std::{
     ffi::{CStr, c_char, c_void},
     io::{self, Cursor},
     fs,
-    collections::hash_map::DefaultHasher,
+    collections::{hash_map::DefaultHasher, HashSet},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     ptr::NonNull,
     sync::{
         Mutex,
         Once,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -33,6 +33,10 @@ static SURFACE_WIDTH: AtomicU32 = AtomicU32::new(220);
 static SURFACE_HEIGHT: AtomicU32 = AtomicU32::new(260);
 static LIP_SYNC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static LIP_SYNC_ACTIVE: AtomicBool = AtomicBool::new(false);
+// Java serializes writers through faceTrackingLock. The odd/even sequence
+// makes the render thread read a complete FaceTrack frame instead of mixing
+// new eye values with the previous head pose during a JNI update.
+static FACE_TRACK_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 static FACE_TRACKING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FACE_YAW_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static FACE_PITCH_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
@@ -60,6 +64,7 @@ enum EngineCommand {
     StopExpressions,
     StopMotions,
     SetVariant { path: PathBuf, enabled: bool },
+    SetPartVisibility { id: String, visible: bool },
 }
 static ENGINE_COMMANDS: Mutex<Vec<EngineCommand>> = Mutex::new(Vec::new());
 static MODEL_CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -228,11 +233,56 @@ impl AssetSource for MobileAssets {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FaceTrackingSnapshot {
+    active: bool,
+    targets: [f32; 14],
+    smoothing: f32,
+}
+
+fn read_face_tracking_snapshot() -> FaceTrackingSnapshot {
+    loop {
+        let sequence_before = FACE_TRACK_SEQUENCE.load(Ordering::Acquire);
+        if sequence_before & 1 != 0 {
+            std::hint::spin_loop();
+            continue;
+        }
+
+        let snapshot = FaceTrackingSnapshot {
+            active: FACE_TRACKING_ACTIVE.load(Ordering::Relaxed),
+            targets: [
+                f32::from_bits(FACE_YAW_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_PITCH_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_ROLL_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_GAZE_X_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_GAZE_Y_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_LEFT_EYE_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_RIGHT_EYE_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_MOUTH_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_MOUTH_FORM_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_BROW_LEFT_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_BROW_RIGHT_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_EYE_SQUINT_LEFT_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_EYE_SQUINT_RIGHT_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(FACE_CHEEK_PUFF_BITS.load(Ordering::Relaxed)),
+            ],
+            smoothing: f32::from_bits(FACE_SMOOTHING_BITS.load(Ordering::Relaxed)),
+        };
+        // Keep all payload reads before the final version check.
+        fence(Ordering::Acquire);
+        let sequence_after = FACE_TRACK_SEQUENCE.load(Ordering::Relaxed);
+        if sequence_before == sequence_after {
+            return snapshot;
+        }
+    }
+}
+
 struct LoadedAvatar {
     model_dir: PathBuf,
     runtime: mocari::ModelRuntime,
     animator: ModelAnimator,
     variants: Vec<(PathBuf, ExpressionPlayer)>,
+    hidden_parts: HashSet<String>,
     textures: Vec<WgpuTexture>,
     renderer: WgpuModelRenderer,
     transform: Matrix44,
@@ -478,14 +528,14 @@ impl Engine {
         // Preserve the Cubism standard IDs as first choice, but accept common
         // artist naming variants when a model does not use the standard spelling.
         let face_parameter_aliases: [&[&str]; 14] = [
-            &["ParamAngleX", "AngleX", "HeadAngleX"],
-            &["ParamAngleY", "AngleY", "HeadAngleY"],
-            &["ParamAngleZ", "AngleZ", "HeadAngleZ", "HeadRoll"],
-            &["ParamEyeBallX", "EyeBallX", "EyeX"],
-            &["ParamEyeBallY", "EyeBallY", "EyeY"],
-            &["ParamEyeLOpen", "EyeLOpen", "EyeLeftOpen"],
-            &["ParamEyeROpen", "EyeROpen", "EyeRightOpen"],
-            &["ParamMouthOpenY", "MouthOpenY", "MouthOpen"],
+            &["ParamAngleX", "AngleX", "HeadAngleX", "ParamHeadAngleX", "ParamHeadX", "HeadX"],
+            &["ParamAngleY", "AngleY", "HeadAngleY", "ParamHeadAngleY", "ParamHeadY", "HeadY"],
+            &["ParamAngleZ", "AngleZ", "HeadAngleZ", "ParamHeadAngleZ", "ParamHeadZ", "HeadZ", "HeadRoll"],
+            &["ParamEyeBallX", "EyeBallX", "EyeX", "ParamEyeX"],
+            &["ParamEyeBallY", "EyeBallY", "EyeY", "ParamEyeY"],
+            &["ParamEyeLOpen", "EyeLOpen", "EyeLeftOpen", "ParamEyeLeftOpen", "LeftEyeOpen", "EyeOpenLeft", "ParamEyeOpenL"],
+            &["ParamEyeROpen", "EyeROpen", "EyeRightOpen", "ParamEyeRightOpen", "RightEyeOpen", "EyeOpenRight", "ParamEyeOpenR"],
+            &["ParamMouthOpenY", "MouthOpenY", "MouthOpen", "ParamMouthOpen"],
             &["ParamMouthForm", "MouthForm"],
             &["ParamBrowLY", "BrowLY", "BrowLeftY"],
             &["ParamBrowRY", "BrowRY", "BrowRightY"],
@@ -513,12 +563,18 @@ impl Engine {
                 None => info!("[Physics] Model has no {}; generic body inertia will skip this axis", id),
             }
         }
-        for (id, index) in face_parameter_ids.iter().zip(face_parameter_indices.iter()) {
-            match index {
-                Some(position) => info!("[FaceTrack] Cubism parameter {} mapped to index {}", id, position),
-                None => warn!("[FaceTrack] Model does not expose {}; that tracking channel will be unavailable", id),
-            }
-        }
+        let mapped_face_parameters = face_parameter_indices.iter().filter(|index| index.is_some()).count();
+        let missing_face_parameters = face_parameter_ids.iter()
+            .zip(face_parameter_indices.iter())
+            .filter_map(|(id, index)| if index.is_none() { Some(*id) } else { None })
+            .collect::<Vec<_>>();
+        let missing_summary = if missing_face_parameters.is_empty() {
+            String::from("none")
+        } else {
+            missing_face_parameters.join(", ")
+        };
+        info!("[FaceTrack] Cubism face mapping: {}/{} channels mapped; unavailable={}",
+            mapped_face_parameters, face_parameter_ids.len(), missing_summary);
         let transform = fit_model_matrix(runtime.meshes(), width.max(1), height.max(1))
             .ok_or_else(|| "model contains no drawable geometry".to_string())?;
 
@@ -530,6 +586,7 @@ impl Engine {
             runtime,
             animator,
             variants: Vec::new(),
+            hidden_parts: HashSet::new(),
             textures,
             renderer,
             transform,
@@ -583,6 +640,19 @@ impl Engine {
             match command {
                 EngineCommand::StopExpressions => self.avatar.animator.expressions.stop_all(),
                 EngineCommand::StopMotions => self.avatar.animator.motions.stop_all(),
+                EngineCommand::SetPartVisibility { id, visible } => {
+                    if self.avatar.runtime.part_index(&id).is_none() {
+                        warn!("[engine] rejected unknown Cubism part id: {}", id);
+                        continue;
+                    }
+                    if visible {
+                        self.avatar.hidden_parts.remove(&id);
+                        info!("[engine] restored Cubism part visibility: {}", id);
+                    } else {
+                        self.avatar.hidden_parts.insert(id.clone());
+                        info!("[engine] hidden Cubism part: {}", id);
+                    }
+                }
                 EngineCommand::SetVariant { path: requested, enabled } => {
                     let path = match requested.canonicalize() {
                         Ok(path) if path.starts_with(&model_root) => path,
@@ -706,6 +776,11 @@ impl Engine {
         let runtime = &mut self.avatar.runtime;
         runtime.reset_parameters();
         runtime.reset_part_opacities();
+        // Reapply persistent user visibility overrides after clearing the
+        // frame-local opacity state. All other parts keep Cubism pose fading.
+        for part_id in &self.avatar.hidden_parts {
+            let _ = runtime.set_part_opacity(part_id, 0.0);
+        }
         runtime.set_opacity(1.0);
 
         animator.motions.tick(delta);
@@ -725,27 +800,12 @@ impl Engine {
         }
         runtime.apply_parameter_overrides();
 
-        // Face values are normalized and calibrated in the Android FaceTrack worker.
-        // Keep each side independent so asymmetrical facial expressions survive JNI.
-        let targets = [
-            f32::from_bits(FACE_YAW_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_PITCH_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_ROLL_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_GAZE_X_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_GAZE_Y_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_LEFT_EYE_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_RIGHT_EYE_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_MOUTH_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_MOUTH_FORM_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_BROW_LEFT_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_BROW_RIGHT_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_EYE_SQUINT_LEFT_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_EYE_SQUINT_RIGHT_BITS.load(Ordering::Relaxed)),
-            f32::from_bits(FACE_CHEEK_PUFF_BITS.load(Ordering::Relaxed)),
-        ];
-        let smoothing = f32::from_bits(FACE_SMOOTHING_BITS.load(Ordering::Relaxed))
-            .clamp(0.0, 0.95);
-        let face_active = FACE_TRACKING_ACTIVE.load(Ordering::Relaxed);
+        // Read every channel from one committed FaceTrack frame. This prevents
+        // a half-updated JNI frame from briefly combining mismatched face signals.
+        let face_snapshot = read_face_tracking_snapshot();
+        let targets = face_snapshot.targets;
+        let smoothing = face_snapshot.smoothing.clamp(0.0, 0.95);
+        let face_active = face_snapshot.active;
         // One Euro filtering (inspired by OpenVT's modular tracking pipeline):
         // slow motion is smoothed strongly; fast intentional motion raises the
         // cutoff so head turns remain responsive. Normalize angle channels so
@@ -955,6 +1015,66 @@ impl Engine {
     }
 }
 
+/// Hysteretic FPS controller: preserve the requested high rate when it is
+/// sustainable, fall back to 30 FPS after sustained overload, and only retry
+/// the higher target after several seconds of measured headroom.
+#[derive(Default)]
+struct AdaptiveRenderCap {
+    current_fps: u32,
+    overloaded_frames: u32,
+    headroom_frames: u32,
+}
+
+impl AdaptiveRenderCap {
+    fn update(&mut self, requested_fps: u32, cpu_render_work: Duration) -> u32 {
+        let requested = requested_fps.clamp(10, 60);
+        let requested_frame_budget_ns = 1_000_000_000u64 / u64::from(requested);
+        let overload_threshold = Duration::from_nanos(requested_frame_budget_ns + 500_000);
+        let recovery_threshold = Duration::from_nanos(requested_frame_budget_ns * 3 / 4);
+        if requested <= 30 {
+            self.current_fps = requested;
+            self.overloaded_frames = 0;
+            self.headroom_frames = 0;
+            return self.current_fps;
+        }
+
+        if self.current_fps == 0 || self.current_fps > requested {
+            self.current_fps = requested;
+            self.overloaded_frames = 0;
+            self.headroom_frames = 0;
+            // Do not return here: the first rendered frame must also count
+            // toward overload detection when the device is already too slow.
+        }
+
+        if self.current_fps < requested {
+            // Recovery needs comfortable headroom, not merely one good frame.
+            if cpu_render_work < recovery_threshold {
+                self.headroom_frames = self.headroom_frames.saturating_add(1);
+            } else {
+                self.headroom_frames = 0;
+            }
+            if self.headroom_frames >= 180 {
+                self.current_fps = requested;
+                self.headroom_frames = 0;
+                self.overloaded_frames = 0;
+            }
+        } else {
+            // A small tolerance above the requested frame budget filters jitter.
+            if cpu_render_work > overload_threshold {
+                self.overloaded_frames = self.overloaded_frames.saturating_add(1);
+            } else {
+                self.overloaded_frames = 0;
+            }
+            if self.overloaded_frames >= 30 {
+                self.current_fps = 30;
+                self.overloaded_frames = 0;
+                self.headroom_frames = 0;
+            }
+        }
+        self.current_fps
+    }
+}
+
 fn resolve_parameter_index(parameter_ids: &[String], aliases: &[&str]) -> Option<usize> {
     // Prefer exact standard IDs before case-insensitive aliases.
     for alias in aliases {
@@ -972,6 +1092,7 @@ fn resolve_parameter_index(parameter_ids: &[String], aliases: &[&str]) -> Option
 
 #[cfg(test)]
 mod parameter_mapping_tests {
+    use std::time::Duration;
     use super::{
         MAX_PHYSICS_STEPS_PER_RENDER_FRAME,
         model_fit_scale,
@@ -979,7 +1100,87 @@ mod parameter_mapping_tests {
         resolve_mouth_open,
         resolve_parameter_index,
         take_physics_steps,
+        AdaptiveRenderCap,
+        read_face_tracking_snapshot,
+        vtuber_engine_set_face_tracking,
     };
+
+    #[test]
+    fn adaptive_render_cap_drops_to_thirty_after_sustained_overload() {
+        let mut cap = AdaptiveRenderCap::default();
+        assert_eq!(cap.update(60, Duration::from_millis(10)), 60);
+        for _ in 0..29 {
+            assert_eq!(cap.update(60, Duration::from_millis(22)), 60);
+        }
+        assert_eq!(cap.update(60, Duration::from_millis(22)), 30);
+    }
+
+    #[test]
+    fn adaptive_render_cap_detects_a_frame_time_that_misses_sixty_fps() {
+        let mut cap = AdaptiveRenderCap::default();
+        for _ in 0..29 {
+            cap.update(60, Duration::from_micros(17_500));
+            assert_eq!(cap.current_fps, 60);
+        }
+        assert_eq!(cap.update(60, Duration::from_micros(17_500)), 30);
+    }
+
+    #[test]
+    fn adaptive_render_cap_respects_intermediate_requested_rates() {
+        let mut cap = AdaptiveRenderCap::default();
+        for _ in 0..50 {
+            assert_eq!(cap.update(40, Duration::from_millis(22)), 40);
+        }
+        for _ in 0..29 {
+            assert_eq!(cap.update(40, Duration::from_millis(27)), 40);
+        }
+        assert_eq!(cap.update(40, Duration::from_millis(27)), 30);
+    }
+
+    #[test]
+    fn adaptive_render_cap_requires_sustained_headroom_before_recovery() {
+        let mut cap = AdaptiveRenderCap::default();
+        for _ in 0..30 { cap.update(60, Duration::from_millis(22)); }
+        assert_eq!(cap.current_fps, 30);
+        for _ in 0..179 {
+            assert_eq!(cap.update(60, Duration::from_millis(10)), 30);
+        }
+        assert_eq!(cap.update(60, Duration::from_millis(10)), 60);
+    }
+
+    #[test]
+    fn adaptive_render_cap_respects_manual_thirty_fps_setting() {
+        let mut cap = AdaptiveRenderCap::default();
+        for _ in 0..500 {
+            assert_eq!(cap.update(30, Duration::from_millis(3)), 30);
+        }
+    }
+
+    #[test]
+    fn adaptive_render_cap_resets_overload_counter_after_a_fast_frame() {
+        let mut cap = AdaptiveRenderCap::default();
+        for _ in 0..29 { cap.update(60, Duration::from_millis(22)); }
+        assert_eq!(cap.update(60, Duration::from_millis(10)), 60);
+        for _ in 0..29 { cap.update(60, Duration::from_millis(22)); }
+        assert_eq!(cap.update(60, Duration::from_millis(10)), 60);
+    }
+
+    #[test]
+    fn face_tracking_snapshot_contains_all_channels_from_one_update() {
+        vtuber_engine_set_face_tracking(
+            true, 12.0, -8.0, 3.0,
+            0.82, 0.91, 0.25, -0.35, 0.4,
+            -0.2, 0.1, -0.1, 0.2, 0.3, 0.4, 0.55,
+        );
+        let snapshot = read_face_tracking_snapshot();
+        assert!(snapshot.active);
+        assert_eq!(snapshot.targets[0], 12.0);
+        assert_eq!(snapshot.targets[1], -8.0);
+        assert_eq!(snapshot.targets[5], 0.82);
+        assert_eq!(snapshot.targets[6], 0.91);
+        assert_eq!(snapshot.targets[7], 0.4);
+        assert_eq!(snapshot.smoothing, 0.55);
+    }
 
     #[test]
     fn active_microphone_exclusively_owns_mouth_even_during_silence() {
@@ -1017,6 +1218,13 @@ mod parameter_mapping_tests {
     fn common_artist_alias_is_resolved_case_insensitively() {
         let ids = vec!["headroll".to_string()];
         assert_eq!(resolve_parameter_index(&ids, &["ParamAngleZ", "HeadRoll"]), Some(0));
+    }
+
+    #[test]
+    fn common_cubism_head_aliases_are_resolved() {
+        let ids = vec!["ParamHeadAngleX".to_string(), "ParamHeadY".to_string()];
+        assert_eq!(resolve_parameter_index(&ids, &["ParamAngleX", "ParamHeadAngleX"]), Some(0));
+        assert_eq!(resolve_parameter_index(&ids, &["ParamAngleY", "ParamHeadY"]), Some(1));
     }
 
     #[test]
@@ -1189,10 +1397,10 @@ pub extern "C" fn vtuber_engine_run(
             Path::new(&path),
         ))?;
 
+        let mut render_cap = AdaptiveRenderCap::default();
         while ENGINE_SESSION.load(Ordering::Acquire) == session {
             let frame_start = Instant::now();
-            let target_fps = RENDER_FPS.load(Ordering::Relaxed).clamp(10, 60) as u64;
-            let frame_interval = Duration::from_nanos(1_000_000_000 / target_fps);
+            let requested_fps = RENDER_FPS.load(Ordering::Relaxed).clamp(10, 60);
             let next_width = SURFACE_WIDTH.load(Ordering::Relaxed).max(1);
             let next_height = SURFACE_HEIGHT.load(Ordering::Relaxed).max(1);
             engine.resize(next_width, next_height);
@@ -1209,9 +1417,22 @@ pub extern "C" fn vtuber_engine_run(
                 }
             }
 
-            let elapsed = frame_start.elapsed();
-            if elapsed < frame_interval {
-                thread::sleep(frame_interval - elapsed);
+            // This measures CPU-side work through queue submission/present,
+            // not GPU completion. GPU-bound models still need physical profiling.
+            let cpu_render_work = frame_start.elapsed();
+            let previous_fps = render_cap.current_fps;
+            let effective_fps = render_cap.update(requested_fps, cpu_render_work);
+            if effective_fps != previous_fps {
+                if effective_fps < requested_fps {
+                    warn!("[performance] CPU render work is above budget; automatically capped at {} FPS (requested {})",
+                        effective_fps, requested_fps);
+                } else {
+                    info!("[performance] render target is now {} FPS", effective_fps);
+                }
+            }
+            let frame_interval = Duration::from_nanos(1_000_000_000 / u64::from(effective_fps));
+            if cpu_render_work < frame_interval {
+                thread::sleep(frame_interval - cpu_render_work);
             }
         }
         Ok::<(), String>(())
@@ -1259,7 +1480,8 @@ pub extern "C" fn vtuber_engine_set_face_tracking(
     eye_squint_left: f32, eye_squint_right: f32,
     cheek_puff: f32, smoothing: f32,
 ) {
-    FACE_TRACKING_ACTIVE.store(enabled, Ordering::Relaxed);
+    // Odd means a FaceTrack write is in progress; Java serializes writers.
+    FACE_TRACK_SEQUENCE.fetch_add(1, Ordering::AcqRel);
     if yaw.is_finite() { FACE_YAW_BITS.store(yaw.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
     if pitch.is_finite() { FACE_PITCH_BITS.store(pitch.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
     if roll.is_finite() { FACE_ROLL_BITS.store(roll.clamp(-60.0, 60.0).to_bits(), Ordering::Relaxed); }
@@ -1275,6 +1497,8 @@ pub extern "C" fn vtuber_engine_set_face_tracking(
     if eye_squint_right.is_finite() { FACE_EYE_SQUINT_RIGHT_BITS.store(eye_squint_right.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
     if cheek_puff.is_finite() { FACE_CHEEK_PUFF_BITS.store(cheek_puff.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
     if smoothing.is_finite() { FACE_SMOOTHING_BITS.store(smoothing.clamp(0.0, 0.95).to_bits(), Ordering::Relaxed); }
+    FACE_TRACKING_ACTIVE.store(enabled, Ordering::Relaxed);
+    FACE_TRACK_SEQUENCE.fetch_add(1, Ordering::Release);
 }
 
 #[no_mangle]
@@ -1321,6 +1545,16 @@ pub extern "C" fn vtuber_engine_set_variant(path: *const c_char, enabled: bool) 
             path: PathBuf::from(value),
             enabled,
         });
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_part_visibility(part_id: *const c_char, visible: bool) {
+    if part_id.is_null() { return; }
+    let id = unsafe { CStr::from_ptr(part_id) }.to_string_lossy().into_owned();
+    if id.trim().is_empty() || id.len() > 128 { return; }
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::SetPartVisibility { id, visible });
     }
 }
 

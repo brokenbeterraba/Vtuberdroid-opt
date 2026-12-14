@@ -21,6 +21,7 @@ public final class FaceTrackDiagnostics {
     private static int rotation, sourceWidth, sourceHeight;
     private static String state = "Aguardando câmera";
     private static float yaw, pitch, roll;
+    private static float leftEyeOpen = 1.0f, rightEyeOpen = 1.0f;
     private static long frameAtMs, resultAtMs;
 
     private FaceTrackDiagnostics() { }
@@ -34,6 +35,7 @@ public final class FaceTrackDiagnostics {
                 points = null;
                 pointIndices = null;
                 blendshapes.clear();
+                leftEyeOpen = rightEyeOpen = 1.0f;
                 state = "Diagnóstico pausado";
             } else {
                 state = "Aguardando quadro da câmera";
@@ -45,6 +47,11 @@ public final class FaceTrackDiagnostics {
         if (source == null || source.isRecycled()) return;
         synchronized (LOCK) {
             if (!enabled) return;
+            long now = android.os.SystemClock.elapsedRealtime();
+            // The diagnostic preview is intentionally sampled at 5 FPS. Copying
+            // every camera frame doubled bitmap memory traffic without improving
+            // the 10 FPS diagnostic view.
+            if (frameAtMs != 0L && now - frameAtMs < 200L) return;
             Bitmap copy;
             try { copy = source.copy(Bitmap.Config.ARGB_8888, false); }
             catch (Throwable ignored) { return; }
@@ -53,7 +60,7 @@ public final class FaceTrackDiagnostics {
             rotation = normalize(inputRotation);
             sourceWidth = source.getWidth();
             sourceHeight = source.getHeight();
-            frameAtMs = android.os.SystemClock.elapsedRealtime();
+            frameAtMs = now;
             state = "Quadro recebido; aguardando resultado";
         }
     }
@@ -67,6 +74,7 @@ public final class FaceTrackDiagnostics {
             points = null;
             pointIndices = null;
             blendshapes.clear();
+            leftEyeOpen = rightEyeOpen = 1.0f;
             resultAtMs = android.os.SystemClock.elapsedRealtime();
             state = "INFERÊNCIA CONCLUÍDA — NENHUM ROSTO";
         }
@@ -74,9 +82,14 @@ public final class FaceTrackDiagnostics {
 
     public static void publishFace(List<NormalizedLandmark> landmarks, int maxDisplayedPoints,
                                    Map<String, Float> values, int inputRotation,
-                                   int width, int height, float headYaw, float headPitch, float headRoll) {
+                                   int width, int height, float headYaw, float headPitch, float headRoll,
+                                   float eyeOpenLeft, float eyeOpenRight) {
         synchronized (LOCK) {
             if (!enabled) return;
+            long now = android.os.SystemClock.elapsedRealtime();
+            // Landmarks are computed every inference frame, but the preview only
+            // needs 10 updates per second. Keep live tracking itself untouched.
+            if (resultAtMs != 0L && now - resultAtMs < 100L) return;
             if (landmarks == null || landmarks.isEmpty()) {
                 points = null;
                 state = "INFERÊNCIA CONCLUÍDA — NENHUM ROSTO";
@@ -99,7 +112,9 @@ public final class FaceTrackDiagnostics {
             yaw = headYaw;
             pitch = headPitch;
             roll = headRoll;
-            resultAtMs = android.os.SystemClock.elapsedRealtime();
+            leftEyeOpen = clamp01(eyeOpenLeft);
+            rightEyeOpen = clamp01(eyeOpenRight);
+            resultAtMs = now;
         }
     }
 
@@ -167,12 +182,15 @@ public final class FaceTrackDiagnostics {
                     "Pose yaw %.1f°  pitch %.1f°  roll %.1f°", yaw, pitch, roll),
                     20, footerTop + 42, paint);
 
-            float column = Math.max(viewWidth * 0.52f, 20.0f);
-            drawValue(canvas, paint, "Olho esquerdo", "eyeBlinkLeft", 20, footerTop + 66);
-            drawValue(canvas, paint, "Olho direito", "eyeBlinkRight", column, footerTop + 66);
-            drawValue(canvas, paint, "Mandíbula", "jawOpen", 20, footerTop + 88);
-            drawValue(canvas, paint, "Sorriso E", "mouthSmileLeft", column, footerTop + 88);
-            drawValue(canvas, paint, "Sorriso D", "mouthSmileRight", 20, footerTop + 110);
+            canvas.drawText(String.format(java.util.Locale.US,
+                    "Olhos abertos E/D: %.2f / %.2f", leftEyeOpen, rightEyeOpen),
+                    20, footerTop + 66, paint);
+            paint.setTextSize(13);
+            canvas.drawText("Piscar bruto E/D: " + formatValue("eyeBlinkLeft") + " / "
+                    + formatValue("eyeBlinkRight") + "  •  boca: " + formatValue("jawOpen"),
+                    20, footerTop + 88, paint);
+            canvas.drawText("Sorriso E/D: " + formatValue("mouthSmileLeft") + " / "
+                    + formatValue("mouthSmileRight"), 20, footerTop + 110, paint);
 
             paint.setTextSize(13);
             paint.setColor(Color.LTGRAY);
@@ -223,12 +241,13 @@ public final class FaceTrackDiagnostics {
         return result;
     }
 
-    private static void drawValue(Canvas canvas, Paint paint, String label,
-                                  String key, float x, float y) {
+    private static float clamp01(float value) {
+        return Float.isFinite(value) ? Math.max(0.0f, Math.min(1.0f, value)) : 1.0f;
+    }
+
+    private static String formatValue(String key) {
         Float value = blendshapes.get(key);
-        paint.setColor(Color.LTGRAY);
-        canvas.drawText(label + ": " + (value == null ? "—"
-                : String.format(java.util.Locale.US, "%.3f", value)), x, y, paint);
+        return value == null ? "—" : String.format(java.util.Locale.US, "%.2f", value);
     }
 
     private static String age(long now, long timestamp) {

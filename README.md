@@ -33,7 +33,7 @@ O Face Landmarker fornece uma malha facial de 478 pontos, coeficientes de blends
 
 ### Motor Live2D
 
-O motor atual utiliza **Mocari**, projeto Rust de código aberto, fixado no repositório em um commit específico e declarado como MIT no próprio projeto. O Mocari é usado para carregar e animar modelos compatíveis com o formato Cubism, incluindo geometria, texturas, motions, expressions e física quando presentes. Isso **não é o SDK oficial Cubism da Live2D**; é uma implementação de terceiros compatível com arquivos/modelos Cubism.
+O motor atual utiliza **Mocari**, projeto Rust de código aberto, fixado no repositório em um commit específico e declarado como MIT no próprio projeto. A integração trabalha com pacotes Cubism 3 ou mais recentes no formato `.model3.json` + `.moc3`; o formato legado Cubism 2 (`model.json`/`.moc`) não é suportado. O Mocari carrega geometria, texturas, motions, expressions, física e opacidade de partes quando esses recursos existem. Isso **não é o SDK oficial Cubism da Live2D**; é uma implementação de terceiros compatível com arquivos/modelos Cubism.
 
 A renderização passa pelo **wgpu 30**, configurado explicitamente com o backend GL. O C++ faz a ponte JNI entre o serviço Android e a biblioteca Rust. A superfície do avatar é uma `SurfaceView` transparente dentro de uma janela de overlay do Android.
 
@@ -45,11 +45,11 @@ Há código de integração opcional com Shizuku e um serviço auxiliar que tent
 
 - Avatar flutuante usando permissão de exibição sobre outros aplicativos.
 - Biblioteca de modelos que procura arquivos `.model3.json` e mantém os arquivos referenciados em suas pastas relativas.
-- Seleção de modelo, movimentos e expressões disponíveis no modelo, e alternância de variantes reconhecidas pelo motor.
-- Captura de câmera com Camera2 e seleção de câmera frontal/traseira e resolução.
+- Seleção de modelo, movimentos e expressões disponíveis no modelo; variantes `.exp3.json`; e controle de visibilidade de partes Cubism via opacidade quando o modelo declara IDs de partes em `DisplayInfo` (`.cdi3.json`).
+- Captura de câmera com Camera2 e seleção frontal/traseira; a entrada efetiva do FaceTrack é limitada a 640×480 para evitar custo sem ganho de inferência em 720p/1080p/2K/4K.
 - FaceTrack local com MediaPipe Face Landmarker.
 - Lip sync por nível RMS capturado pelo microfone; depende de permissões e dos parâmetros de boca do avatar.
-- Configurações independentes para FPS de câmera, renderizador e física, além de resolução de captura, sensibilidade e suavização.
+- Configurações independentes para FPS de câmera, renderizador e física, além de resolução limitada de entrada, sensibilidade e suavização; o renderizador reduz metas acima de 30 FPS para 30 quando identifica sobrecarga CPU sustentada.
 - Limites configuráveis de tamanho e orçamento de memória das texturas.
 - Diagnóstico visual do FaceTrack e exportação de logs.
 
@@ -63,7 +63,7 @@ Para testar:
 1. Instale em Android 9 ou superior com arquitetura arm64-v8a.
 2. Conceda apenas as permissões necessárias (armazenamento/modelos, câmera, microfone e sobreposição, conforme os recursos usados).
 3. Coloque os modelos licenciados pelo usuário em `/storage/emulated/0/vtuberdroid/`, preservando a estrutura original.
-4. Comece com o perfil Desempenho ou uma resolução de câmera menor se a inferência ficar lenta.
+4. Comece com o perfil Desempenho. O FaceTrack nunca processa mais que 640×480; resoluções maiores não aumentam a qualidade da inferência.
 5. Ao relatar falhas, use **Salvar diagnóstico / logs** e envie os arquivos gerados.
 
 ## Limitações conhecidas e próximos passos
@@ -71,7 +71,7 @@ Para testar:
 - O alvo de 2 GB de RAM e quad-core ainda precisa de testes e otimizações.
 - Android 5.x é uma meta futura; não funciona como compatibilidade prometida nesta Alpha.
 - O suporte Shizuku/ADB precisa ser refeito e validado.
-- O suporte a modelos Live2D depende dos parâmetros e recursos existentes em cada modelo; variantes e roupas não são garantidas em todos os avatares.
+- O suporte a modelos Live2D depende dos parâmetros, IDs de partes e recursos de cada modelo. O controle de opacidade só oculta partes realmente separadas no `.moc3`; uma roupa desenhada na mesma malha não pode ser removida por esse controle. Modelos sem `DisplayInfo` podem não oferecer nomes de partes na interface.
 - O Face Landmarker calcula a malha completa de 478 pontos; reduzir pontos desenhados na tela de diagnóstico não reduz o custo da inferência.
 - A versão empacota apenas arm64-v8a e não inclui backend Vulkan.
 - A compilação bem-sucedida comprova que o código compila e o APK é empacotado; não comprova desempenho ou funcionamento em todos os dispositivos.

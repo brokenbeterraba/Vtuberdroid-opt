@@ -38,6 +38,40 @@ public final class FaceExpressionMathTest {
     }
 
 
+    @Test public void neutralCalibrationAllowsOneNaturallyAsymmetricEye() {
+        Map<String, Float> blend = new HashMap<>();
+        blend.put("jawOpen", 0.02f);
+        blend.put("mouthFunnel", 0.01f);
+        blend.put("mouthSmileLeft", 0.03f);
+        blend.put("mouthSmileRight", 0.02f);
+        blend.put("mouthFrownLeft", 0.01f);
+        blend.put("mouthFrownRight", 0.01f);
+        blend.put("mouthPucker", 0.02f);
+        blend.put("eyeBlinkLeft", 0.50f);
+        blend.put("eyeBlinkRight", 0.08f);
+        assertTrue(FaceExpressionMath.isNeutralCalibrationFrame(blend));
+    }
+
+    @Test public void perEyeBlinkNormalizationRemovesDifferentNeutralOffsets() {
+        float leftOpen = FaceExpressionMath.normalizeBlinkScore(0.32f, 0.30f);
+        float rightOpen = FaceExpressionMath.normalizeBlinkScore(0.08f, 0.08f);
+        assertEquals(0.0f, leftOpen, 0.0001f);
+        assertEquals(0.0f, rightOpen, 0.0001f);
+
+        float leftClosed = FaceExpressionMath.normalizeBlinkScore(0.98f, 0.30f);
+        float rightClosed = FaceExpressionMath.normalizeBlinkScore(0.98f, 0.08f);
+        assertTrue(leftClosed > 0.90f);
+        assertTrue(rightClosed > 0.90f);
+        assertEquals(leftClosed, rightClosed, 0.08f);
+    }
+
+    @Test public void perEyeBlinkNormalizationRejectsInvalidValuesAndClamps() {
+        assertEquals(0.0f, FaceExpressionMath.normalizeBlinkScore(Float.NaN, 0.1f), 0.0001f);
+        assertEquals(0.0f, FaceExpressionMath.normalizeBlinkScore(0.1f, Float.NaN), 0.0001f);
+        assertEquals(0.0f, FaceExpressionMath.normalizeBlinkScore(-1.0f, 0.0f), 0.0001f);
+        assertEquals(0.98f, FaceExpressionMath.normalizeBlinkScore(2.0f, 0.0f), 0.0001f);
+    }
+
     @Test public void mouthOpeningUsesLipGapAndIgnoresClosedMouthNoise() {
         float closed = FaceExpressionMath.mouthOpenFromLandmarks(
                 0.50f, 190f / 360f,
