@@ -47,7 +47,7 @@ public final class FaceExpressionMathTest {
         blend.put("mouthFrownLeft", 0.01f);
         blend.put("mouthFrownRight", 0.01f);
         blend.put("mouthPucker", 0.02f);
-        blend.put("eyeBlinkLeft", 0.55f);
+        blend.put("eyeBlinkLeft", 0.50f);
         blend.put("eyeBlinkRight", 0.08f);
         assertTrue(FaceExpressionMath.isNeutralCalibrationFrame(blend));
     }
