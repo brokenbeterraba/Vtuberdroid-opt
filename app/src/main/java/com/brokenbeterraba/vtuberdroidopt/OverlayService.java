@@ -387,6 +387,10 @@ public final class OverlayService extends Service {
     private volatile boolean faceLandmarkerGpuActive;
     private volatile boolean faceLandmarkerGpuUnavailable;
     private float faceBaseYaw, faceBasePitch, faceBaseRoll;
+    // Last valid raw matrix pose is retained for a bad/empty matrix result so a
+    // single orientation-transition frame cannot snap all head channels to zero.
+    private float lastValidPoseYaw, lastValidPosePitch, lastValidPoseRoll;
+    private boolean hasLastValidPose;
     // Accessed only by the serialized FaceLandmarker worker.
     private final Map<String, Float> neutralBlendshapeBaseline = new HashMap<>();
     private int neutralCalibrationFrames;
@@ -1576,6 +1580,8 @@ public final class OverlayService extends Service {
                     // overwrite the new session's neutral reference.
                     faceBaselineReady = false;
                     faceBaseYaw = faceBasePitch = faceBaseRoll = 0.0f;
+                    lastValidPoseYaw = lastValidPosePitch = lastValidPoseRoll = 0.0f;
+                    hasLastValidPose = false;
                     neutralBlendshapeBaseline.clear();
                     neutralCalibrationFrames = 0;
                     neutralCalibrationAttempts = 0;
@@ -2125,8 +2131,22 @@ public final class OverlayService extends Service {
             yaw = pose.yawDegrees;
             pitch = pose.pitchDegrees;
             roll = pose.rollDegrees;
+            lastValidPoseYaw = yaw;
+            lastValidPosePitch = pitch;
+            lastValidPoseRoll = roll;
+            hasLastValidPose = true;
+        } else if (hasLastValidPose) {
+            // A transient null/degenerate matrix is not a real head movement.
+            // Keep the last valid pose while continuing to accept current
+            // blendshapes (mouth, eyelids and expressions) from this frame.
+            yaw = lastValidPoseYaw;
+            pitch = lastValidPosePitch;
+            roll = lastValidPoseRoll;
+            if (matrix != null) {
+                VtuberLog.w("FaceTrack", "Rejected invalid facial matrix; retaining previous valid head pose");
+            }
         } else if (matrix != null) {
-            VtuberLog.w("FaceTrack", "Rejected invalid facial transformation matrix; keeping neutral pose");
+            VtuberLog.w("FaceTrack", "Rejected invalid facial transformation matrix before first valid pose");
         }
 
         List<NormalizedLandmark> landmarks = result.faceLandmarks().get(0);
