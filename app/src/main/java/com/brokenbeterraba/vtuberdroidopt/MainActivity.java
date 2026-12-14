@@ -182,7 +182,8 @@ public final class MainActivity extends Activity {
                         || "DEGRADED".equals(state) || "TRACKER_STALLED".equals(state)
                         || "TRACKER_ERROR".equals(state) || "STALLED".equals(state)
                         || "RECOVERY_FAILED".equals(state);
-                boolean fullyReady = "OK".equals(state) && detail != null
+                boolean healthyState = "OK".equals(state) || "DEGRADED".equals(state);
+                boolean fullyReady = healthyState && detail != null
                         && detail.contains("JNI=pronto")
                         && detail.contains("overlay=true")
                         && detail.contains("render=true");
