@@ -35,6 +35,7 @@ public final class FaceTrackDiagnostics {
                 points = null;
                 pointIndices = null;
                 blendshapes.clear();
+                leftEyeOpen = rightEyeOpen = 1.0f;
                 state = "Diagnóstico pausado";
             } else {
                 state = "Aguardando quadro da câmera";
@@ -68,6 +69,7 @@ public final class FaceTrackDiagnostics {
             points = null;
             pointIndices = null;
             blendshapes.clear();
+            leftEyeOpen = rightEyeOpen = 1.0f;
             resultAtMs = android.os.SystemClock.elapsedRealtime();
             state = "INFERÊNCIA CONCLUÍDA — NENHUM ROSTO";
         }
@@ -171,7 +173,6 @@ public final class FaceTrackDiagnostics {
                     "Pose yaw %.1f°  pitch %.1f°  roll %.1f°", yaw, pitch, roll),
                     20, footerTop + 42, paint);
 
-            float column = Math.max(viewWidth * 0.52f, 20.0f);
             canvas.drawText(String.format(java.util.Locale.US,
                     "Olhos abertos E/D: %.2f / %.2f", leftEyeOpen, rightEyeOpen),
                     20, footerTop + 66, paint);
@@ -238,14 +239,6 @@ public final class FaceTrackDiagnostics {
     private static String formatValue(String key) {
         Float value = blendshapes.get(key);
         return value == null ? "—" : String.format(java.util.Locale.US, "%.2f", value);
-    }
-
-    private static void drawValue(Canvas canvas, Paint paint, String label,
-                                  String key, float x, float y) {
-        Float value = blendshapes.get(key);
-        paint.setColor(Color.LTGRAY);
-        canvas.drawText(label + ": " + (value == null ? "—"
-                : String.format(java.util.Locale.US, "%.3f", value)), x, y, paint);
     }
 
     private static String age(long now, long timestamp) {
