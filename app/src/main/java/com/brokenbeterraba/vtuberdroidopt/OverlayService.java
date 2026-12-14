@@ -253,6 +253,8 @@ public final class OverlayService extends Service {
     private Handler diagnosticsHandler;
     private final Object cameraStatusLogLock = new Object();
     private String lastCameraStatusLogged;
+    private String lastCameraStatusBroadcast;
+    private long lastCameraStatusBroadcastAtMs;
     private final Runnable runtimeDiagnostics = new Runnable() {
         @Override public void run() {
             long wall = SystemClock.elapsedRealtime();
@@ -505,19 +507,28 @@ public final class OverlayService extends Service {
 
     private void publishCameraStatus(String state, String detail) {
         boolean logTransition;
+        boolean broadcastUpdate;
+        long now = SystemClock.elapsedRealtime();
         synchronized (cameraStatusLogLock) {
             logTransition = !state.equals(lastCameraStatusLogged);
             if (logTransition) lastCameraStatusLogged = state;
+            broadcastUpdate = !state.equals(lastCameraStatusBroadcast)
+                    || now - lastCameraStatusBroadcastAtMs >= 5000L;
+            if (broadcastUpdate) {
+                lastCameraStatusBroadcast = state;
+                lastCameraStatusBroadcastAtMs = now;
+            }
         }
+        if (!broadcastUpdate && !logTransition) return;
         Intent status = new Intent("com.brokenbeterraba.vtuberdroidopt.CAMERA_STATUS");
         status.setPackage(getPackageName());
         status.putExtra("state", state);
         status.putExtra("detail", detail);
         status.putExtra("frames", lastCameraFrameTimestamp);
         status.putExtra("face", lastFaceResultTimestamp);
-        sendBroadcast(status);
-        // The health UI refreshes periodically, but persistent logs should record
-        // state transitions only rather than writing an identical status every 2s.
+        if (broadcastUpdate) sendBroadcast(status);
+        // The health UI refreshes at most every five seconds; persistent logs
+        // record only state transitions instead of identical two-second probes.
         if (logTransition) VtuberLog.i("CameraHealth", state + ": " + detail);
     }
 
@@ -1384,26 +1395,37 @@ public final class OverlayService extends Service {
             final int wantedHeight = AppSettings.cameraHeight(this);
             final Size chosen;
             if (wantedWidth <= 0 || wantedHeight <= 0) {
-                // "Original" means a conventional real-time video stream, not the
-                // largest still-like or square output exposed by the camera HAL.
-                // Prefer a landscape 16:9/4:3 preview at or below 1080p.
+                // "Original" means the largest useful real-time input for FaceTrack.
+                // The model input is capped at 640x480, so larger Camera2 streams
+                // only add bandwidth and CPU conversion cost.
                 java.util.ArrayList<Size> normalVideoSizes = new java.util.ArrayList<>();
                 for (Size candidate : supportedSizes) {
                     double ratio = (double) candidate.getWidth() / Math.max(1, candidate.getHeight());
                     long area = (long) candidate.getWidth() * candidate.getHeight();
-                    if (ratio >= 1.25 && ratio <= 2.0 && area <= 1920L * 1080L) {
+                    if (ratio >= 1.25 && ratio <= 2.0
+                            && candidate.getWidth() <= CameraSizeMath.MAX_WIDTH
+                            && candidate.getHeight() <= CameraSizeMath.MAX_HEIGHT) {
                         normalVideoSizes.add(candidate);
                     }
                 }
                 if (normalVideoSizes.isEmpty()) {
                     for (Size candidate : supportedSizes) {
-                        long area = (long) candidate.getWidth() * candidate.getHeight();
-                        if (area <= 1920L * 1080L) normalVideoSizes.add(candidate);
+                        if (candidate.getWidth() <= CameraSizeMath.MAX_WIDTH
+                                && candidate.getHeight() <= CameraSizeMath.MAX_HEIGHT) {
+                            normalVideoSizes.add(candidate);
+                        }
                     }
                 }
-                chosen = Collections.max(normalVideoSizes.isEmpty() ? supportedSizes : normalVideoSizes,
-                        Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight()));
-                VtuberLog.i("Camera", "Original profile selected a normal video stream from "
+                if (normalVideoSizes.isEmpty()) {
+                    // No stream fits the requested inference budget. Use the
+                    // smallest available stream rather than opening a multi-megapixel one.
+                    chosen = Collections.min(supportedSizes,
+                            Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight()));
+                } else {
+                    chosen = Collections.max(normalVideoSizes,
+                            Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight()));
+                }
+                VtuberLog.i("Camera", "Original profile selected a stream within the 640x480 FaceTrack budget from "
                         + supportedSizes.size() + " supported YUV sizes");
             } else {
                 final double targetAspect = (double) wantedWidth / wantedHeight;

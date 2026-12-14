@@ -7,18 +7,14 @@ import android.hardware.camera2.params.StreamConfigurationMap;
 import android.graphics.ImageFormat;
 import android.util.Size;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.List;
-
-/** Finds a real-time front-camera YUV stream suitable for automatic setup. */
+/** Finds the largest conventional front-camera YUV stream inside the FaceTrack input budget. */
 public final class CameraResolutionDetector {
     private CameraResolutionDetector() { }
 
     /**
-     * Returns the largest conventional real-time YUV video stream exposed by the camera.
-     * Returns null when the camera metadata or supported YUV stream cannot be read.
+     * Returns the highest useful real-time stream at or below 640x480.
+     * Face Landmarker input is capped at this size, so selecting a larger source
+     * would only increase camera bandwidth and conversion work.
      */
     public static Size detect(Context context) {
         try {
@@ -42,27 +38,36 @@ public final class CameraResolutionDetector {
             Size[] outputs = map.getOutputSizes(ImageFormat.YUV_420_888);
             if (outputs == null || outputs.length == 0) return null;
 
-            List<Size> candidates = new ArrayList<>();
+            Size bestWithinBudget = null;
+            long bestArea = -1L;
+            Size smallestConventional = null;
+            long smallestConventionalArea = Long.MAX_VALUE;
+            Size smallestAny = null;
+            long smallestAnyArea = Long.MAX_VALUE;
             for (Size size : outputs) {
                 if (size == null || size.getWidth() <= 0 || size.getHeight() <= 0) continue;
+                long area = (long) size.getWidth() * size.getHeight();
+                if (area < smallestAnyArea) {
+                    smallestAnyArea = area;
+                    smallestAny = size;
+                }
                 double ratio = (double) Math.max(size.getWidth(), size.getHeight())
                         / Math.max(1, Math.min(size.getWidth(), size.getHeight()));
-                if (ratio >= 1.25 && ratio <= 2.0) {
-                    candidates.add(size);
+                boolean conventional = ratio >= 1.25 && ratio <= 2.0;
+                if (!conventional) continue;
+                if (area < smallestConventionalArea) {
+                    smallestConventionalArea = area;
+                    smallestConventional = size;
+                }
+                if (size.getWidth() <= CameraSizeMath.MAX_WIDTH
+                        && size.getHeight() <= CameraSizeMath.MAX_HEIGHT
+                        && area > bestArea) {
+                    bestArea = area;
+                    bestWithinBudget = size;
                 }
             }
-            if (candidates.isEmpty()) {
-                for (Size size : outputs) {
-                    if (size != null && size.getWidth() > 0 && size.getHeight() > 0) {
-                        candidates.add(size);
-                    }
-                }
-            }
-            if (candidates.isEmpty()) return null;
-
-            Collections.sort(candidates, Comparator.comparingLong(
-                    size -> (long) size.getWidth() * size.getHeight()));
-            return candidates.get(candidates.size() - 1);
+            if (bestWithinBudget != null) return bestWithinBudget;
+            return smallestConventional != null ? smallestConventional : smallestAny;
         } catch (Throwable ignored) {
             return null;
         }

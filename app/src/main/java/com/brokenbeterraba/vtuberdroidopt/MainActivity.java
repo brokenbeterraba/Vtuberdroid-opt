@@ -131,7 +131,7 @@ public final class MainActivity extends Activity {
 
     private void detectCameraResolution(String profile) {
         final android.app.ProgressDialog progress = new android.app.ProgressDialog(this);
-        progress.setMessage("Identificando a resolução máxima da câmera…");
+        progress.setMessage("Identificando uma resolução eficiente para o FaceTrack…");
         progress.setCancelable(false);
         progress.show();
         new Thread(() -> {
@@ -145,7 +145,7 @@ public final class MainActivity extends Activity {
                 if (resolution != null) {
                     prefs.edit().putString("camera_max_detected_size", resolution).apply();
                     AppSettings.applyTrackingProfile(this, profile, resolution);
-                    VtuberLog.i("CameraSetup", "Maximum supported front-camera YUV stream: " + resolution
+                    VtuberLog.i("CameraSetup", "Selected front-camera FaceTrack input stream: " + resolution
                             + "; profile=" + profile);
                     prefs.edit().putBoolean("camera_resolution_setup_done", true)
                             .putBoolean("tracking_profile_setup_done", true).apply();
@@ -154,10 +154,10 @@ public final class MainActivity extends Activity {
                     AppSettings.applyTrackingProfile(this, profile, null);
                     prefs.edit().putBoolean("camera_resolution_setup_done", true)
                             .putBoolean("tracking_profile_setup_done", true).apply();
-                    VtuberLog.w("CameraSetup", "Could not identify maximum front-camera YUV stream; quality fallback is 1920x1080");
+                    VtuberLog.w("CameraSetup", "Could not identify a front-camera YUV stream; using the safe 640x480 FaceTrack fallback");
                     new AlertDialog.Builder(this)
-                            .setTitle("Resolução máxima da câmera não identificada")
-                            .setMessage("Não foi possível identificar a resolução máxima da câmera. O perfil escolhido continuará ativo. No perfil Qualidade, o aplicativo usará 1080p como padrão. Se sua câmera oferecer 2K ou 4K, você poderá selecionar a resolução manualmente em Avançado > Resolução da câmera.")
+                            .setTitle("Resolução da câmera não identificada")
+                            .setMessage("Não foi possível identificar os tamanhos da câmera. O perfil escolhido continuará ativo e o FaceTrack usará uma entrada segura de até 640×480. Resoluções maiores não aumentam a resolução de inferência e foram limitadas para economizar processamento.")
                             .setCancelable(false)
                             .setPositiveButton("Okey", (warning, button) -> enterMainApplication())
                             .show();

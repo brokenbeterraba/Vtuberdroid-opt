@@ -198,7 +198,8 @@ public final class AppSettings {
         SharedPreferences preferences = prefs(context);
         String selected = profile == null ? "performance" : profile;
         String maxSize = detectedMaxSize;
-        if (maxSize == null || maxSize.trim().isEmpty()) maxSize = "1920x1080";
+        if (maxSize == null || maxSize.trim().isEmpty()) maxSize = "640x480";
+        maxSize = clampCameraSize(maxSize);
         SharedPreferences.Editor editor = preferences.edit()
                 .putString(TRACKING_PROFILE, selected);
         if ("battery".equals(selected)) {
@@ -265,17 +266,37 @@ public final class AppSettings {
     public static boolean bool(Context c, String key, boolean fallback) {
         return prefs(c).getBoolean(key, fallback);
     }
+    /**
+     * Face Landmarker input is intentionally capped at 640x480. Older saved
+     * 720p/1080p/2K/4K preferences are scaled down here, preserving aspect ratio
+     * instead of opening a high-resolution Camera2 stream only to discard pixels.
+     */
+    public static String clampCameraSize(String value) {
+        if (value == null || value.trim().isEmpty() || "original".equalsIgnoreCase(value)) {
+            return "original";
+        }
+        try {
+            String[] parts = value.toLowerCase(Locale.US).split("x", 2);
+            if (parts.length != 2) return "640x480";
+            int width = Integer.parseInt(parts[0].trim());
+            int height = Integer.parseInt(parts[1].trim());
+            int[] fitted = CameraSizeMath.fitWithinTrackingLimit(width, height);
+            return fitted[0] + "x" + fitted[1];
+        } catch (RuntimeException ignored) {
+            return "640x480";
+        }
+    }
     public static int cameraWidth(Context c) {
-        String value = string(c, CAMERA_SIZE, "original");
+        String value = clampCameraSize(string(c, CAMERA_SIZE, "original"));
         if ("original".equals(value)) return 0;
-        String[] parts = value.split("x");
-        try { return Math.max(160, Integer.parseInt(parts[0])); } catch (Exception ignored) { return 640; }
+        try { return Integer.parseInt(value.substring(0, value.indexOf('x'))); }
+        catch (RuntimeException ignored) { return 640; }
     }
     public static int cameraHeight(Context c) {
-        String value = string(c, CAMERA_SIZE, "original");
+        String value = clampCameraSize(string(c, CAMERA_SIZE, "original"));
         if ("original".equals(value)) return 0;
-        String[] parts = value.split("x");
-        try { return Math.max(120, Integer.parseInt(parts[1])); } catch (Exception ignored) { return 480; }
+        try { return Integer.parseInt(value.substring(value.indexOf('x') + 1)); }
+        catch (RuntimeException ignored) { return 480; }
     }
     private static int parseStringInt(Context c, String key, int fallback) {
         try { return Integer.parseInt(string(c, key, String.valueOf(fallback))); }

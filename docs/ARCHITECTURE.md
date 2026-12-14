@@ -60,7 +60,7 @@ Portanto, não há base para afirmar que o aplicativo inteiro usa apenas 64 MB o
 
 ## 6. Câmera, FPS e áudio
 
-- Camera2 escolhe uma saída de câmera entre os tamanhos e faixas anunciados pelo aparelho; resolução e FPS efetivos dependem do hardware.
+- Camera2 escolhe uma saída de câmera entre os tamanhos e faixas anunciados pelo aparelho. O perfil automático prefere o maior fluxo convencional até 640×480; se o aparelho não oferecer um tamanho dentro desse limite, escolhe o menor fluxo disponível. O FaceTrack não processa 720p/1080p/2K/4K, evitando capturar imagens maiores para reduzi-las logo depois.
 - Câmera, renderizador e física têm configurações separadas.
 - A física do motor usa passo fixo com acumulador e limite de etapas por frame.
 - O microfone usa `AudioRecord` em PCM mono 16 kHz e calcula um nível RMS que é encaminhado ao controlador LipSync. Isso é sincronização por volume, não reconhecimento de fonemas.

@@ -1,0 +1,19 @@
+package com.brokenbeterraba.vtuberdroidopt;
+
+/** Pure sizing helpers for the bounded Face Landmarker camera input. */
+final class CameraSizeMath {
+    static final int MAX_WIDTH = 640;
+    static final int MAX_HEIGHT = 480;
+
+    private CameraSizeMath() { }
+
+    static int[] fitWithinTrackingLimit(int width, int height) {
+        if (width <= 0 || height <= 0) return new int[]{MAX_WIDTH, MAX_HEIGHT};
+        double scale = Math.min(1.0, Math.min(
+                (double) MAX_WIDTH / width,
+                (double) MAX_HEIGHT / height));
+        int fittedWidth = Math.max(160, (int) Math.round(width * scale));
+        int fittedHeight = Math.max(120, (int) Math.round(height * scale));
+        return new int[]{Math.min(MAX_WIDTH, fittedWidth), Math.min(MAX_HEIGHT, fittedHeight)};
+    }
+}

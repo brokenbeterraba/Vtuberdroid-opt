@@ -46,10 +46,10 @@ Há código de integração opcional com Shizuku e um serviço auxiliar que tent
 - Avatar flutuante usando permissão de exibição sobre outros aplicativos.
 - Biblioteca de modelos que procura arquivos `.model3.json` e mantém os arquivos referenciados em suas pastas relativas.
 - Seleção de modelo, movimentos e expressões disponíveis no modelo; variantes `.exp3.json`; e controle de visibilidade de partes Cubism via opacidade quando o modelo declara IDs de partes em `DisplayInfo` (`.cdi3.json`).
-- Captura de câmera com Camera2 e seleção de câmera frontal/traseira e resolução.
+- Captura de câmera com Camera2 e seleção frontal/traseira; a entrada efetiva do FaceTrack é limitada a 640×480 para evitar custo sem ganho de inferência em 720p/1080p/2K/4K.
 - FaceTrack local com MediaPipe Face Landmarker.
 - Lip sync por nível RMS capturado pelo microfone; depende de permissões e dos parâmetros de boca do avatar.
-- Configurações independentes para FPS de câmera, renderizador e física, além de resolução de captura, sensibilidade e suavização.
+- Configurações independentes para FPS de câmera, renderizador e física, além de resolução limitada de entrada, sensibilidade e suavização.
 - Limites configuráveis de tamanho e orçamento de memória das texturas.
 - Diagnóstico visual do FaceTrack e exportação de logs.
 
@@ -63,7 +63,7 @@ Para testar:
 1. Instale em Android 9 ou superior com arquitetura arm64-v8a.
 2. Conceda apenas as permissões necessárias (armazenamento/modelos, câmera, microfone e sobreposição, conforme os recursos usados).
 3. Coloque os modelos licenciados pelo usuário em `/storage/emulated/0/vtuberdroid/`, preservando a estrutura original.
-4. Comece com o perfil Desempenho ou uma resolução de câmera menor se a inferência ficar lenta.
+4. Comece com o perfil Desempenho. O FaceTrack nunca processa mais que 640×480; resoluções maiores não aumentam a qualidade da inferência.
 5. Ao relatar falhas, use **Salvar diagnóstico / logs** e envie os arquivos gerados.
 
 ## Limitações conhecidas e próximos passos

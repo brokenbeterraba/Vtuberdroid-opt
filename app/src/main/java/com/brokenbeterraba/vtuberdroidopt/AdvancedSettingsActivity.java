@@ -40,12 +40,12 @@ public final class AdvancedSettingsActivity extends Activity {
         title.setTextSize(23);
         title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
-        addNote(root, "A opção original usa o maior fluxo de vídeo convencional disponível. O aplicativo requer Android 9 (API 28) ou superior.");
+        addNote(root, "A câmera usa a melhor saída compatível dentro do limite de entrada do FaceTrack (até 640×480). O aplicativo requer Android 9 (API 28) ou superior.");
         addSpinner(root, "Perfil de rastreamento", new String[]{
                         "Economia de bateria", "Desempenho", "Qualidade"},
                 AppSettings.TRACKING_PROFILE,
                 new String[]{"battery","performance","quality"}, "performance");
-        addNote(root, "Economia usa 320×240 e 15 FPS; Desempenho usa 640×480 e busca 60 FPS; Qualidade usa a maior resolução de câmera detectada e busca 60 FPS. O FPS real depende do suporte da câmera e do aparelho.");
+        addNote(root, "Economia usa 320×240 a 15 FPS; Desempenho usa 480×360 a 30 FPS na câmera e tenta renderizar a 60 FPS; Qualidade usa até 640×480 e tenta 60 FPS. O Face Landmarker não recebe mais que 640×480: resoluções 720p/2K/4K eram reduzidas e só gastavam recursos.");
         addSpinner(root, "Idioma do aplicativo", new String[]{"Automático (idioma do sistema)", "Português", "English", "Español"},
                 AppSettings.APP_LANGUAGE, new String[]{"system","pt","en","es"}, "system");
 
@@ -53,21 +53,23 @@ public final class AdvancedSettingsActivity extends Activity {
                 AppSettings.APP_THEME, new String[]{"system","light","dark"}, "system");
         addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
-        String detectedCameraSize = AppSettings.string(this, AppSettings.CAMERA_SIZE, "original");
-        String[] cameraSizeLabels = new String[]{"Resolução original", "160 × 120", "320 × 240", "640 × 480",
-                "1280 × 720 (720p)", "1920 × 1080 (1080p)", "2560 × 1440 (2K)", "3840 × 2160 (4K)"};
-        String[] cameraSizeValues = new String[]{"original","160x120","320x240","640x480",
-                "1280x720","1920x1080","2560x1440","3840x2160"};
+        String storedCameraSize = AppSettings.string(this, AppSettings.CAMERA_SIZE, "original");
+        String detectedCameraSize = AppSettings.clampCameraSize(storedCameraSize);
+        if (!detectedCameraSize.equals(storedCameraSize)) {
+            prefs.edit().putString(AppSettings.CAMERA_SIZE, detectedCameraSize).apply();
+        }
+        String[] cameraSizeLabels = new String[]{"Resolução original (até 640×480)", "160 × 120",
+                "320 × 240", "480 × 360", "640 × 360 (16:9)", "640 × 480 (4:3)"};
+        String[] cameraSizeValues = new String[]{"original","160x120","320x240","480x360","640x360","640x480"};
         boolean customDetectedSize = !detectedCameraSize.equals("original")
                 && !java.util.Arrays.asList(cameraSizeValues).contains(detectedCameraSize);
         if (customDetectedSize) {
-            cameraSizeLabels = new String[]{"Detectada automaticamente (" + detectedCameraSize.replace('x', '×') + ")",
-                    "Resolução original", "160 × 120", "320 × 240", "640 × 480",
-                    "1280 × 720 (720p)", "1920 × 1080 (1080p)", "2560 × 1440 (2K)", "3840 × 2160 (4K)"};
-            cameraSizeValues = new String[]{detectedCameraSize,"original","160x120","320x240","640x480",
-                    "1280x720","1920x1080","2560x1440","3840x2160"};
+            cameraSizeLabels = new String[]{"Tamanho limitado: " + detectedCameraSize.replace('x', '×'),
+                    "Resolução original (até 640×480)", "160 × 120", "320 × 240", "480 × 360",
+                    "640 × 360 (16:9)", "640 × 480 (4:3)"};
+            cameraSizeValues = new String[]{detectedCameraSize,"original","160x120","320x240","480x360","640x360","640x480"};
         }
-        addSpinner(root, "Resolução da câmera", cameraSizeLabels,
+        addSpinner(root, "Resolução máxima do FaceTrack", cameraSizeLabels,
                 AppSettings.CAMERA_SIZE, cameraSizeValues, "original");
         addSpinner(root, "FPS da câmera", new String[]{"FPS original", "12 FPS", "15 FPS", "24 FPS", "30 FPS", "40 FPS", "50 FPS", "60 FPS"},
                 AppSettings.CAMERA_FPS, new String[]{"0","12","15","24","30","40","50","60"}, "0");
