@@ -66,13 +66,16 @@ const FACE_CHANNEL_NAMES: [&str; FACE_CHANNEL_COUNT] = [
 
 // Per channel: [positive gain, negative gain, dead zone (fraction of full scale), invert flag].
 // Defaults are the identity transform, so behavior is unchanged until tuned.
-const TUNING_DEFAULT: [AtomicU32; 4] = [
-    AtomicU32::new(1.0f32.to_bits()),
-    AtomicU32::new(1.0f32.to_bits()),
-    AtomicU32::new(0.0f32.to_bits()),
-    AtomicU32::new(0.0f32.to_bits()),
-];
-static CHANNEL_TUNING: [[AtomicU32; 4]; FACE_CHANNEL_COUNT] = [TUNING_DEFAULT; FACE_CHANNEL_COUNT];
+// Inline const creates a distinct set of atomics for every channel; atomics
+// are intentionally not Copy and must never be shared between channel slots.
+static CHANNEL_TUNING: [[AtomicU32; 4]; FACE_CHANNEL_COUNT] = [const {
+    [
+        AtomicU32::new(1.0f32.to_bits()),
+        AtomicU32::new(1.0f32.to_bits()),
+        AtomicU32::new(0.0f32.to_bits()),
+        AtomicU32::new(0.0f32.to_bits()),
+    ]
+}; FACE_CHANNEL_COUNT];
 
 // User overrides of part opacity / parameter values, keyed by Cubism id. They
 // are re-resolved to indices whenever OVERRIDE_GENERATION changes.
