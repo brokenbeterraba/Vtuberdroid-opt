@@ -36,7 +36,7 @@ public final class AdvancedSettingsActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("Configurações avançadas");
+        title.setText(AppSettings.text(this, "Configurações avançadas"));
         title.setTextSize(23);
         title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
@@ -140,13 +140,13 @@ public final class AdvancedSettingsActivity extends Activity {
         sectionHeader(root, "Controles do modelo");
         addNote(root, "Ajuste fino e compatibilidade de modelos");
         Button tuning = new Button(this);
-        tuning.setText("Ajuste fino do rastreamento (ganho, zona morta, inversão)");
+        tuning.setText(AppSettings.text(this, "Ajuste fino do rastreamento (ganho, zona morta, inversão)"));
         ThemeHelper.styleButton(this, tuning);
         tuning.setOnClickListener(v -> startActivity(new Intent(this, TuningActivity.class)));
         root.addView(tuning);
 
         Button modelControls = new Button(this);
-        modelControls.setText("Controles do modelo (roupas, acessórios, partes e parâmetros)");
+        modelControls.setText(AppSettings.text(this, "Controles do modelo (roupas, acessórios, partes e parâmetros)"));
         ThemeHelper.styleButton(this, modelControls);
         modelControls.setOnClickListener(v -> startActivity(new Intent(this, ModelControlsActivity.class)));
         root.addView(modelControls);
@@ -154,7 +154,7 @@ public final class AdvancedSettingsActivity extends Activity {
         sectionHeader(root, "Diagnóstico e ferramentas");
         addNote(root, "Ferramentas de diagnóstico");
         Button preview = new Button(this);
-        preview.setText("Pré-visualização e pontos do FaceTrack");
+        preview.setText(AppSettings.text(this, "Pré-visualização e pontos do FaceTrack"));
         ThemeHelper.styleButton(this, preview);
         preview.setOnClickListener(v -> {
             if (android.os.Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -171,13 +171,13 @@ public final class AdvancedSettingsActivity extends Activity {
         root.addView(preview);
 
         Button adbTools = new Button(this);
-        adbTools.setText("Depuração ADB / olhar por toque");
+        adbTools.setText(AppSettings.text(this, "Depuração ADB / olhar por toque"));
         ThemeHelper.styleButton(this, adbTools);
         adbTools.setOnClickListener(v -> startActivity(new Intent(this, TouchDebugActivity.class)));
         root.addView(adbTools);
 
         Button exportLogs = new Button(this);
-        exportLogs.setText("Salvar diagnóstico e logs");
+        exportLogs.setText(AppSettings.text(this, "Salvar diagnóstico e logs"));
         ThemeHelper.styleButton(this, exportLogs);
         exportLogs.setOnClickListener(v -> {
             VtuberLog.i("AdvancedSettings", "User requested diagnostic export");
