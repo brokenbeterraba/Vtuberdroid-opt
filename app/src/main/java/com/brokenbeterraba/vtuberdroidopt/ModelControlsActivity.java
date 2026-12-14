@@ -207,6 +207,7 @@ public final class ModelControlsActivity extends Activity {
         for (List<ParameterInfo> group : groupedParameters.values()) totalParams += group.size();
         if (groupedParameters.isEmpty()) addHeader("Parâmetros");
         for (Map.Entry<String, List<ParameterInfo>> entry : groupedParameters.entrySet()) {
+            if (shownParams >= MAX_ROWS_PER_GROUP) break;
             String groupName = groupNames.get(entry.getKey());
             addHeader(groupName == null || groupName.isEmpty() ? entry.getKey() : groupName);
             for (ParameterInfo info : entry.getValue()) {
@@ -215,7 +216,7 @@ public final class ModelControlsActivity extends Activity {
                 shownParams++;
             }
         }
-        if (!ungroupedParameters.isEmpty()) {
+        if (!ungroupedParameters.isEmpty() && shownParams < MAX_ROWS_PER_GROUP) {
             addHeader(groupedParameters.isEmpty() ? "Parâmetros" : "Outros parâmetros");
             for (ParameterInfo info : ungroupedParameters) {
                 if (shownParams >= MAX_ROWS_PER_GROUP) break;
