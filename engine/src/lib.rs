@@ -2,7 +2,7 @@ use std::{
     ffi::{CStr, c_char, c_void},
     io::{self, Cursor},
     fs,
-    collections::hash_map::DefaultHasher,
+    collections::{hash_map::DefaultHasher, HashSet},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     ptr::NonNull,
@@ -60,6 +60,7 @@ enum EngineCommand {
     StopExpressions,
     StopMotions,
     SetVariant { path: PathBuf, enabled: bool },
+    SetPartVisibility { id: String, visible: bool },
 }
 static ENGINE_COMMANDS: Mutex<Vec<EngineCommand>> = Mutex::new(Vec::new());
 static MODEL_CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -233,6 +234,7 @@ struct LoadedAvatar {
     runtime: mocari::ModelRuntime,
     animator: ModelAnimator,
     variants: Vec<(PathBuf, ExpressionPlayer)>,
+    hidden_parts: HashSet<String>,
     textures: Vec<WgpuTexture>,
     renderer: WgpuModelRenderer,
     transform: Matrix44,
@@ -478,14 +480,14 @@ impl Engine {
         // Preserve the Cubism standard IDs as first choice, but accept common
         // artist naming variants when a model does not use the standard spelling.
         let face_parameter_aliases: [&[&str]; 14] = [
-            &["ParamAngleX", "AngleX", "HeadAngleX"],
-            &["ParamAngleY", "AngleY", "HeadAngleY"],
-            &["ParamAngleZ", "AngleZ", "HeadAngleZ", "HeadRoll"],
-            &["ParamEyeBallX", "EyeBallX", "EyeX"],
-            &["ParamEyeBallY", "EyeBallY", "EyeY"],
-            &["ParamEyeLOpen", "EyeLOpen", "EyeLeftOpen"],
-            &["ParamEyeROpen", "EyeROpen", "EyeRightOpen"],
-            &["ParamMouthOpenY", "MouthOpenY", "MouthOpen"],
+            &["ParamAngleX", "AngleX", "HeadAngleX", "ParamHeadAngleX", "ParamHeadX", "HeadX"],
+            &["ParamAngleY", "AngleY", "HeadAngleY", "ParamHeadAngleY", "ParamHeadY", "HeadY"],
+            &["ParamAngleZ", "AngleZ", "HeadAngleZ", "ParamHeadAngleZ", "ParamHeadZ", "HeadZ", "HeadRoll"],
+            &["ParamEyeBallX", "EyeBallX", "EyeX", "ParamEyeX"],
+            &["ParamEyeBallY", "EyeBallY", "EyeY", "ParamEyeY"],
+            &["ParamEyeLOpen", "EyeLOpen", "EyeLeftOpen", "ParamEyeLeftOpen"],
+            &["ParamEyeROpen", "EyeROpen", "EyeRightOpen", "ParamEyeRightOpen"],
+            &["ParamMouthOpenY", "MouthOpenY", "MouthOpen", "ParamMouthOpen"],
             &["ParamMouthForm", "MouthForm"],
             &["ParamBrowLY", "BrowLY", "BrowLeftY"],
             &["ParamBrowRY", "BrowRY", "BrowRightY"],
@@ -530,6 +532,7 @@ impl Engine {
             runtime,
             animator,
             variants: Vec::new(),
+            hidden_parts: HashSet::new(),
             textures,
             renderer,
             transform,
@@ -583,6 +586,19 @@ impl Engine {
             match command {
                 EngineCommand::StopExpressions => self.avatar.animator.expressions.stop_all(),
                 EngineCommand::StopMotions => self.avatar.animator.motions.stop_all(),
+                EngineCommand::SetPartVisibility { id, visible } => {
+                    if self.avatar.runtime.part_index(&id).is_none() {
+                        warn!("[engine] rejected unknown Cubism part id: {}", id);
+                        continue;
+                    }
+                    if visible {
+                        self.avatar.hidden_parts.remove(&id);
+                        info!("[engine] restored Cubism part visibility: {}", id);
+                    } else {
+                        self.avatar.hidden_parts.insert(id.clone());
+                        info!("[engine] hidden Cubism part: {}", id);
+                    }
+                }
                 EngineCommand::SetVariant { path: requested, enabled } => {
                     let path = match requested.canonicalize() {
                         Ok(path) if path.starts_with(&model_root) => path,
@@ -706,6 +722,11 @@ impl Engine {
         let runtime = &mut self.avatar.runtime;
         runtime.reset_parameters();
         runtime.reset_part_opacities();
+        // Reapply persistent user visibility overrides after clearing the
+        // frame-local opacity state. All other parts keep Cubism pose fading.
+        for part_id in &self.avatar.hidden_parts {
+            let _ = runtime.set_part_opacity(part_id, 0.0);
+        }
         runtime.set_opacity(1.0);
 
         animator.motions.tick(delta);
@@ -1020,6 +1041,13 @@ mod parameter_mapping_tests {
     }
 
     #[test]
+    fn common_cubism_head_aliases_are_resolved() {
+        let ids = vec!["ParamHeadAngleX".to_string(), "ParamHeadY".to_string()];
+        assert_eq!(resolve_parameter_index(&ids, &["ParamAngleX", "ParamHeadAngleX"]), Some(0));
+        assert_eq!(resolve_parameter_index(&ids, &["ParamAngleY", "ParamHeadY"]), Some(1));
+    }
+
+    #[test]
     fn missing_parameter_is_not_guessed() {
         let ids = vec!["ParamAngleX".to_string()];
         assert_eq!(resolve_parameter_index(&ids, &["ParamAngleZ", "HeadRoll"]), None);
@@ -1321,6 +1349,16 @@ pub extern "C" fn vtuber_engine_set_variant(path: *const c_char, enabled: bool) 
             path: PathBuf::from(value),
             enabled,
         });
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vtuber_engine_set_part_visibility(part_id: *const c_char, visible: bool) {
+    if part_id.is_null() { return; }
+    let id = unsafe { CStr::from_ptr(part_id) }.to_string_lossy().into_owned();
+    if id.trim().is_empty() || id.len() > 128 { return; }
+    if let Ok(mut pending) = ENGINE_COMMANDS.lock() {
+        pending.push(EngineCommand::SetPartVisibility { id, visible });
     }
 }
 

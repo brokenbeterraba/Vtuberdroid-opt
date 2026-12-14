@@ -95,6 +95,8 @@ public final class OverlayService extends Service {
     static final String ACTION_STOP_EXPRESSIONS = "vtuberdroid.STOP_EXPRESSIONS";
     static final String ACTION_STOP_MOTIONS = "vtuberdroid.STOP_MOTIONS";
     static final String ACTION_VARIANT = "vtuberdroid.VARIANT";
+    static final String ACTION_PART_VISIBILITY = "vtuberdroid.PART_VISIBILITY";
+    static final String EXTRA_PART_ID = "part_id";
     static final String EXTRA_ASSET_PATH = "asset_path";
     static final String EXTRA_MODEL = "model_path";
     static final String EXTRA_SCALE = "scale";
@@ -171,6 +173,7 @@ public final class OverlayService extends Service {
     private native void nativeStopExpressions();
     private native void nativeStopMotions();
     private native void nativeSetVariant(String path, boolean enabled);
+    private native void nativeSetPartVisibility(String partId, boolean visible);
     private native void nativeSetCacheDirectory(String path);
     private native void nativeSetFaceTracking(boolean enabled, float yaw, float pitch, float roll,
                                               float leftEyeOpen, float rightEyeOpen,
@@ -758,6 +761,15 @@ public final class OverlayService extends Service {
                 VtuberLog.i("ModelVariant", (enabled ? "Enabled: " : "Disabled: ") + path);
             } else {
                 VtuberLog.w("ModelVariant", "Variant request ignored: engine or model asset unavailable");
+            }
+        } else if (ACTION_PART_VISIBILITY.equals(action)) {
+            String partId = intent.getStringExtra(EXTRA_PART_ID);
+            boolean visible = intent.getBooleanExtra(EXTRA_ENABLED, true);
+            if (nativeLoaded && isSafePartId(partId)) {
+                nativeSetPartVisibility(partId, visible);
+                VtuberLog.i("ModelPart", (visible ? "Visible: " : "Hidden: ") + partId);
+            } else {
+                VtuberLog.w("ModelPart", "Part visibility request ignored: invalid ID or native engine unavailable");
             }
         } else if (ACTION_MOTION.equals(action)) {
             String path = intent.getStringExtra(EXTRA_ASSET_PATH);
@@ -1397,7 +1409,9 @@ public final class OverlayService extends Service {
             // This lets MediaPipe wrap the camera Image directly, skipping CPU YUV conversion.
             Size[] rgbaSizes = map.getOutputSizes(android.graphics.ImageFormat.FLEX_RGBA_8888);
             boolean exactRgbaSize = false;
-            if (rgbaSizes != null) {
+            // Keep GPU/RGBA wrapping for small inputs only. High-resolution camera
+            // frames use the existing YUV path, which downsamples inference to 640x480.
+            if (rgbaSizes != null && chosen.getWidth() <= 640 && chosen.getHeight() <= 480) {
                 for (Size rgbaSize : rgbaSizes) {
                     if (rgbaSize.getWidth() == chosen.getWidth()
                             && rgbaSize.getHeight() == chosen.getHeight()) {
@@ -1412,8 +1426,9 @@ public final class OverlayService extends Service {
             final ImageReader reader = ImageReader.newInstance(
                     chosen.getWidth(), chosen.getHeight(), cameraImageFormat, 2);
             imageReader = reader;
-            VtuberLog.i("Camera", "Frame input format="
-                    + (exactRgbaSize ? "RGBA direct MediaImage" : "YUV conversion fallback"));
+            VtuberLog.i("Camera", "Face inference input="
+                    + (exactRgbaSize ? "RGBA direct (<=640x480)" : "YUV resized to max 640x480")
+                    + "; camera stream=" + chosen.getWidth() + "x" + chosen.getHeight());
             final AtomicBoolean faceFrameInFlight = new AtomicBoolean(false);
             final CameraFrameBuffer frameBuffer = new CameraFrameBuffer();
             // Prefer GPU inference where supported, but keep a CPU options set
@@ -2576,6 +2591,15 @@ public final class OverlayService extends Service {
                 lastLeftEyeOpen, lastRightEyeOpen, gazeX, gazeY, faceMouthOpen,
                 lastMouthForm, lastBrowLeft, lastBrowRight,
                 lastEyeSquintLeft, lastEyeSquintRight, lastCheekPuff, lastFaceSmoothing);
+    }
+
+    private static boolean isSafePartId(String partId) {
+        if (partId == null || partId.isEmpty() || partId.length() > 128) return false;
+        for (int i = 0; i < partId.length(); i++) {
+            char c = partId.charAt(i);
+            if (Character.isISOControl(c) || c == '/' || c == '\\\\') return false;
+        }
+        return true;
     }
 
     private Notification buildNotification() {

@@ -606,8 +606,9 @@ public final class MainActivity extends Activity {
                 }
             }
             scanExpressionFiles(modelFile.getParentFile(), files, seen, 0);
-            if (files.isEmpty()) {
-                Toast.makeText(this, "Nenhum arquivo .exp3.json encontrado para este modelo.", Toast.LENGTH_LONG).show();
+            JSONArray nativeParts = readModelParts(modelFile);
+            if (files.isEmpty() && nativeParts.length() == 0) {
+                Toast.makeText(this, "Nenhuma parte Cubism ou expressão .exp3.json encontrada.", Toast.LENGTH_LONG).show();
                 return;
             }
 
@@ -615,6 +616,10 @@ public final class MainActivity extends Activity {
             android.content.SharedPreferences prefs =
                     getSharedPreferences("vtuberdroid_variants", MODE_PRIVATE);
             Set<String> active = new HashSet<>(prefs.getStringSet(modelKey, Collections.emptySet()));
+            android.content.SharedPreferences partPrefs =
+                    getSharedPreferences("vtuberdroid_parts", MODE_PRIVATE);
+            Set<String> hiddenParts = new HashSet<>(
+                    partPrefs.getStringSet(modelKey, Collections.emptySet()));
 
             ScrollView scroll = new ScrollView(this);
             LinearLayout choices = new LinearLayout(this);
@@ -622,70 +627,168 @@ public final class MainActivity extends Activity {
             choices.setPadding(dp(8), dp(6), dp(8), dp(6));
             scroll.addView(choices);
             AlertDialog dialog = new AlertDialog.Builder(this)
-                    .setTitle("Peças do modelo — selecione várias")
+                    .setTitle("Cabelos, roupas e acessórios")
                     .setView(scroll)
                     .setNegativeButton("Fechar", null)
                     .create();
 
             TextView note = new TextView(this);
-            note.setText("As peças ficam ativas juntas. Os IDs mostram os parâmetros alterados. Duas peças com o mesmo ID podem disputar o mesmo controle do modelo.");
+            note.setText("As partes nativas controlam a opacidade de elementos separados no modelo. Arquivos .exp3.json continuam disponíveis como variantes por parâmetros. Nem todo modelo separa roupas e acessórios em partes independentes.");
             note.setTextSize(13);
             note.setPadding(dp(8), dp(4), dp(8), dp(10));
             choices.addView(note);
 
-            for (File expression : files) {
-                String parent = relativePath(modelFile.getParentFile(), expression.getParentFile());
-                String display = (parent.isEmpty() ? "" : parent + " / ") + expression.getName();
-                String absolute = expression.getAbsolutePath();
+            if (nativeParts.length() > 0) {
+                TextView nativeHeader = new TextView(this);
+                nativeHeader.setText("Partes nativas Cubism");
+                nativeHeader.setTextSize(16);
+                nativeHeader.setTypeface(null, android.graphics.Typeface.BOLD);
+                nativeHeader.setPadding(dp(8), dp(12), dp(8), dp(4));
+                choices.addView(nativeHeader);
 
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                CheckBox toggle = new CheckBox(this);
-                toggle.setText("Ativo");
-                toggle.setChecked(active.contains(absolute));
-                row.addView(toggle, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                for (String hiddenId : hiddenParts) {
+                    sendModelPartVisibilityCommand(modelFile, hiddenId, false);
+                }
 
-                LinearLayout textColumn = new LinearLayout(this);
-                textColumn.setOrientation(LinearLayout.VERTICAL);
-                TextView fileName = new TextView(this);
-                fileName.setText(display);
-                fileName.setSingleLine(true);
-                fileName.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
-                fileName.setMarqueeRepeatLimit(-1);
-                fileName.setSelected(true);
-                fileName.setFocusable(true);
-                fileName.setTextSize(14);
-                TextView parameters = new TextView(this);
-                String ids = expressionParameterSummary(expression);
-                parameters.setText(ids.isEmpty() ? "Parâmetros: não identificados" : "Parâmetros: " + ids);
-                parameters.setTextSize(11);
-                parameters.setTextColor(ThemeHelper.secondaryText(this));
-                textColumn.addView(fileName);
-                textColumn.addView(parameters);
-                row.addView(textColumn, new LinearLayout.LayoutParams(
-                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
-                choices.addView(row, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                for (int i = 0; i < nativeParts.length(); i++) {
+                    JSONObject part = nativeParts.optJSONObject(i);
+                    if (part == null) continue;
+                    String id = part.optString("Id", "").trim();
+                    if (id.isEmpty()) continue;
+                    String displayName = part.optString("Name", "").trim();
+                    if (displayName.isEmpty()) displayName = id;
 
-                toggle.setOnCheckedChangeListener((button, checked) ->
-                        updateModelVariant(modelFile, expression, checked));
+                    CheckBox toggle = new CheckBox(this);
+                    toggle.setText("Ocultar " + displayName + "  [" + id + "]");
+                    toggle.setTextSize(14);
+                    toggle.setChecked(hiddenParts.contains(id));
+                    choices.addView(toggle, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                    toggle.setOnCheckedChangeListener((button, hidden) ->
+                            updateNativePartVisibility(modelFile, id, hidden));
+                }
+
+                Button showAllNative = button("Mostrar todas as partes nativas");
+                showAllNative.setOnClickListener(v -> {
+                    Set<String> previous = new HashSet<>(
+                            partPrefs.getStringSet(modelKey, Collections.emptySet()));
+                    partPrefs.edit().putStringSet(modelKey, new HashSet<>()).apply();
+                    for (String id : previous) sendModelPartVisibilityCommand(modelFile, id, true);
+                    dialog.dismiss();
+                });
+                choices.addView(showAllNative);
             }
 
-            Button disableAll = button("Desativar todas as peças");
-            disableAll.setOnClickListener(v -> {
-                Set<String> previous = new HashSet<>(prefs.getStringSet(modelKey, Collections.emptySet()));
-                prefs.edit().putStringSet(modelKey, new HashSet<>()).apply();
-                for (String path : previous) sendModelVariantCommand(modelFile, path, false);
-                dialog.dismiss();
-            });
-            choices.addView(disableAll);
+            if (!files.isEmpty()) {
+                TextView expressionHeader = new TextView(this);
+                expressionHeader.setText("Variantes por expressão (.exp3.json)");
+                expressionHeader.setTextSize(16);
+                expressionHeader.setTypeface(null, android.graphics.Typeface.BOLD);
+                expressionHeader.setPadding(dp(8), dp(12), dp(8), dp(4));
+                choices.addView(expressionHeader);
+
+                for (File expression : files) {
+                    String parent = relativePath(modelFile.getParentFile(), expression.getParentFile());
+                    String display = (parent.isEmpty() ? "" : parent + " / ") + expression.getName();
+                    String absolute = expression.getAbsolutePath();
+
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    CheckBox toggle = new CheckBox(this);
+                    toggle.setText("Ativo");
+                    toggle.setChecked(active.contains(absolute));
+                    row.addView(toggle, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                    LinearLayout textColumn = new LinearLayout(this);
+                    textColumn.setOrientation(LinearLayout.VERTICAL);
+                    TextView fileName = new TextView(this);
+                    fileName.setText(display);
+                    fileName.setSingleLine(true);
+                    fileName.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+                    fileName.setMarqueeRepeatLimit(-1);
+                    fileName.setSelected(true);
+                    fileName.setFocusable(true);
+                    fileName.setTextSize(14);
+                    TextView parameters = new TextView(this);
+                    String ids = expressionParameterSummary(expression);
+                    parameters.setText(ids.isEmpty() ? "Parâmetros: não identificados" : "Parâmetros: " + ids);
+                    parameters.setTextSize(11);
+                    parameters.setTextColor(ThemeHelper.secondaryText(this));
+                    textColumn.addView(fileName);
+                    textColumn.addView(parameters);
+                    row.addView(textColumn, new LinearLayout.LayoutParams(
+                            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
+                    choices.addView(row, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                    toggle.setOnCheckedChangeListener((button, checked) ->
+                            updateModelVariant(modelFile, expression, checked));
+                }
+
+                Button disableAll = button("Desativar todas as variantes por expressão");
+                disableAll.setOnClickListener(v -> {
+                    Set<String> previous = new HashSet<>(
+                            prefs.getStringSet(modelKey, Collections.emptySet()));
+                    prefs.edit().putStringSet(modelKey, new HashSet<>()).apply();
+                    for (String path : previous) sendModelVariantCommand(modelFile, path, false);
+                    dialog.dismiss();
+                });
+                choices.addView(disableAll);
+            }
             dialog.show();
         } catch (Exception error) {
             new AlertDialog.Builder(this).setTitle("Falha ao carregar peças do modelo")
                     .setMessage(error.getMessage()).setPositiveButton("OK", null).show();
         }
+    }
+
+    private JSONArray readModelParts(File modelFile) throws Exception {
+        String displayInfo = readModelReferences(modelFile).optString("DisplayInfo", "").trim();
+        if (displayInfo.isEmpty()) return new JSONArray();
+
+        File modelRoot = modelFile.getParentFile().getCanonicalFile();
+        File displayFile = new File(modelRoot, displayInfo).getCanonicalFile();
+        String rootPrefix = modelRoot.getCanonicalPath() + File.separator;
+        if (!displayFile.getCanonicalPath().startsWith(rootPrefix)) {
+            throw new SecurityException("DisplayInfo aponta para fora da pasta do modelo.");
+        }
+        if (!displayFile.isFile()) return new JSONArray();
+
+        StringBuilder source = new StringBuilder();
+        try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(displayFile))) {
+            String line;
+            while ((line = reader.readLine()) != null) source.append(line);
+        }
+        JSONArray parts = new JSONObject(source.toString()).optJSONArray("Parts");
+        return parts == null ? new JSONArray() : parts;
+    }
+
+    private void updateNativePartVisibility(File modelFile, String partId, boolean hidden) {
+        String modelKey = modelPreferenceKey(modelFile);
+        android.content.SharedPreferences prefs =
+                getSharedPreferences("vtuberdroid_parts", MODE_PRIVATE);
+        Set<String> hiddenParts = new HashSet<>(
+                prefs.getStringSet(modelKey, Collections.emptySet()));
+        if (hidden) hiddenParts.add(partId); else hiddenParts.remove(partId);
+        prefs.edit().putStringSet(modelKey, hiddenParts).apply();
+        sendModelPartVisibilityCommand(modelFile, partId, !hidden);
+    }
+
+    private void sendModelPartVisibilityCommand(File modelFile, String partId, boolean visible) {
+        if (!modelFile.getAbsolutePath().equals(selectedModelPath)) {
+            selectModel(modelFile, modelDisplayName(modelFile));
+        }
+        if (!overlayStarted) {
+            startOverlay();
+            if (!overlayStarted) return;
+        }
+        Intent command = new Intent(this, OverlayService.class);
+        command.setAction(OverlayService.ACTION_PART_VISIBILITY);
+        command.putExtra(OverlayService.EXTRA_PART_ID, partId);
+        command.putExtra(OverlayService.EXTRA_ENABLED, visible);
+        startServiceCompat(command);
     }
 
     private String expressionParameterSummary(File expressionFile) {
