@@ -1,6 +1,6 @@
 # Engineering notes — Alpha 0.1
 
-Last updated: 2026-12-13
+Last updated: 2026-12-14
 
 ## Scope
 
@@ -53,6 +53,18 @@ Microphone lip sync uses AudioRecord mono PCM at 16 kHz and an RMS amplitude val
 ## Shizuku status
 
 The repository contains Shizuku API/provider dependencies, a UserService and AIDL callback path for optional touch-event reading. It is not considered production-ready in Alpha 0.1 and must be reworked and tested across Android versions/manufacturers. Do not advertise it as stable support.
+
+## FaceTrack timing and smoothing review — 2026-12-14
+
+The Android inference worker may complete fewer frames per second than the Rust renderer presents. These are separate clocks. The JNI seqlock now exposes its committed sequence to the renderer, allowing the engine to distinguish a newly validated FaceTrack sample from another draw of a held sample.
+
+The adaptive filter estimates signal velocity only when that sequence changes and divides by elapsed monotonic time between inference samples. Render-frame delta is used only for interpolation. This avoids interpreting a low inference rate as an extreme facial-expression velocity. The filter uses channel-specific responses: head pose remains more responsive, while brows, smile and cheek transitions receive stronger damping. Mouth and eyelids retain a quicker response so lip movement and blinks are not excessively delayed.
+
+Eyelid handling was also made more conservative. Visibility fallback may only borrow a bounded fraction from the opposite eye; optional turned-head linking moves toward the pair's average rather than copying the most-open eye. The turned-head link is disabled by default and remains available in Advanced settings. A transient invalid facial transformation matrix now retains the last valid head pose while current blendshape results continue to update.
+
+MediaPipe Face Landmarker is already configured for one face; Google documents temporal smoothing for numFaces=1. This does not replace the application's render-side filter because model inference and Live2D rendering run at different rates.
+
+Automated tests cover inference-sample timing independent of 30/60 FPS rendering, held-sample velocity history, stronger expression damping, and the bounded eye fallback. These tests do not replace physical-device checks of phone rotation, low-light tracking, rapid blinks, or expression latency.
 
 ## Diagnostics
 
