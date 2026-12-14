@@ -1002,10 +1002,11 @@ impl Engine {
         // render delta here would divide one new inference sample by 1/30 or 1/60
         // and make One Euro think every low-FPS expression was an extreme spike.
         let sample_delta = if self.last_face_sample_sequence != Some(face_snapshot.sequence) {
+            let has_previous_sample = self.last_face_sample_sequence.is_some();
             let elapsed = self.last_face_sample_at.elapsed().as_secs_f32();
             self.last_face_sample_sequence = Some(face_snapshot.sequence);
             self.last_face_sample_at = Instant::now();
-            Some(if elapsed.is_finite() { elapsed } else { 0.0 })
+            Some(if has_previous_sample && elapsed.is_finite() { elapsed } else { 0.0 })
         } else {
             None
         };
@@ -1550,6 +1551,7 @@ mod parameter_mapping_tests {
         take_physics_steps,
         AdaptiveRenderCap,
         read_face_tracking_snapshot,
+        update_face_filter,
         vtuber_engine_set_face_tracking,
     };
 
@@ -1628,6 +1630,73 @@ mod parameter_mapping_tests {
         assert_eq!(snapshot.targets[6], 0.91);
         assert_eq!(snapshot.targets[7], 0.4);
         assert_eq!(snapshot.smoothing, 0.55);
+    }
+
+    #[test]
+    fn face_filter_velocity_uses_inference_sample_delta_not_render_delta() {
+        let mut smoothed_a = [0.0f32; 14];
+        let mut previous_a = [0.0f32; 14];
+        let mut derivative_a = [0.0f32; 14];
+        let mut smoothed_b = [0.0f32; 14];
+        let mut previous_b = [0.0f32; 14];
+        let mut derivative_b = [0.0f32; 14];
+        let mut targets = [0.0f32; 14];
+        targets[8] = 1.0;
+
+        update_face_filter(
+            &mut smoothed_a, &mut previous_a, &mut derivative_a,
+            targets, 1.0 / 30.0, Some(0.125), 0.4, true,
+        );
+        update_face_filter(
+            &mut smoothed_b, &mut previous_b, &mut derivative_b,
+            targets, 1.0 / 60.0, Some(0.125), 0.4, true,
+        );
+
+        assert!(derivative_a[8] > 0.0);
+        assert!((derivative_a[8] - derivative_b[8]).abs() < 0.0001);
+    }
+
+    #[test]
+    fn held_inference_sample_does_not_rewrite_velocity_history_each_render() {
+        let mut smoothed = [0.0f32; 14];
+        let mut previous = [0.0f32; 14];
+        let mut derivative = [0.0f32; 14];
+        let mut targets = [0.0f32; 14];
+        targets[8] = 1.0;
+
+        update_face_filter(
+            &mut smoothed, &mut previous, &mut derivative,
+            targets, 1.0 / 30.0, Some(0.125), 0.4, true,
+        );
+        let measured_velocity = derivative[8];
+        for _ in 0..5 {
+            update_face_filter(
+                &mut smoothed, &mut previous, &mut derivative,
+                targets, 1.0 / 30.0, None, 0.4, true,
+            );
+        }
+
+        assert!((derivative[8] - measured_velocity).abs() < 0.0001);
+        assert_eq!(previous[8], 1.0);
+    }
+
+    #[test]
+    fn expression_channels_are_smoothed_more_than_head_pose() {
+        let mut smoothed = [0.0f32; 14];
+        let mut previous = [0.0f32; 14];
+        let mut derivative = [0.0f32; 14];
+        let mut targets = [0.0f32; 14];
+        targets[0] = 60.0;
+        targets[8] = 1.0;
+
+        update_face_filter(
+            &mut smoothed, &mut previous, &mut derivative,
+            targets, 1.0 / 30.0, Some(0.125), 0.4, true,
+        );
+
+        assert!(smoothed[8] > 0.0);
+        assert!(smoothed[8] < smoothed[0]);
+        assert!(smoothed[8] < 1.0);
     }
 
     #[test]
