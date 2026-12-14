@@ -175,10 +175,30 @@ public final class MainActivity extends Activity {
                 String detail = intent.getStringExtra("detail");
                 String cameraMessage = "Câmera: " + (state == null ? "—" : state) + "\n"
                         + (detail == null ? "Sem detalhes" : detail);
-                if ("STARTING".equals(state) || "RESTARTING".equals(state)
+                boolean startupOrWaiting = "STARTING".equals(state) || "RESTARTING".equals(state)
                         || "RECOVERING".equals(state) || "WAITING_FRAMES".equals(state)
-                        || "TRACKER_INITIALIZING".equals(state)) {
-                    loadingDetail = detail == null ? "Preparando FaceTrack…" : detail;
+                        || "TRACKER_INITIALIZING".equals(state) || "CALIBRATING".equals(state)
+                        || "RENDER_INITIALIZING".equals(state) || "NO_FACE".equals(state)
+                        || "DEGRADED".equals(state) || "TRACKER_STALLED".equals(state)
+                        || "TRACKER_ERROR".equals(state) || "STALLED".equals(state)
+                        || "RECOVERY_FAILED".equals(state);
+                boolean fullyReady = "OK".equals(state) && detail != null
+                        && detail.contains("JNI=pronto")
+                        && detail.contains("overlay=true")
+                        && detail.contains("render=true");
+                if (fullyReady) {
+                    loadingCamera = false;
+                    loadingHandler.removeCallbacks(loadingAnimation);
+                    status.setText(cameraMessage);
+                    if (startLoadingActive) {
+                        updateStartLoading(cameraMessage);
+                        dismissStartLoading();
+                    }
+                } else {
+                    // A camera-open or no-face/degraded state is not successful startup.
+                    // Keep the modal loading UI until the service reports a healthy
+                    // camera, calibrated FaceTrack, loaded JNI engine and live renderer.
+                    loadingDetail = detail == null ? "Aguardando câmera e FaceTrack…" : detail;
                     if (!loadingCamera) {
                         loadingCamera = true;
                         loadingFrame = 0;
@@ -186,14 +206,6 @@ public final class MainActivity extends Activity {
                     }
                     status.setText(cameraMessage);
                     updateStartLoading(cameraMessage);
-                } else {
-                    loadingCamera = false;
-                    loadingHandler.removeCallbacks(loadingAnimation);
-                    status.setText(cameraMessage);
-                    if (startLoadingActive) {
-                        updateStartLoading(cameraMessage);
-                        loadingHandler.postDelayed(MainActivity.this::dismissStartLoading, 900L);
-                    }
                 }
             }
         };
