@@ -113,7 +113,9 @@ public final class AppSettings {
         if (!"system".equals(selected)) return selected;
         Locale locale = Build.VERSION.SDK_INT >= 24 ? context.getResources().getConfiguration().getLocales().get(0)
                 : context.getResources().getConfiguration().locale;
-        return locale == null ? "pt" : locale.getLanguage();
+        String language = locale == null ? "pt" : locale.getLanguage();
+        return ("pt".equals(language) || "en".equals(language) || "es".equals(language)
+                || "fr".equals(language)) ? language : "pt";
     }
 
     public static String text(Context context, String source) {
@@ -154,6 +156,23 @@ public final class AppSettings {
             "Face points in preview (32–478)",
             "The model still computes all 478 points internally; this option only reduces the points drawn in diagnostics."
         };
+        String[] fr = {
+            "Accueil","Avancé","Démarrer l’avatar flottant","Arrêter la superposition et le suivi",
+            "Caméra / FaceTrack — redémarrer et vérifier la session","Calibrer FaceTrack maintenant (regarder droit devant pendant 1 seconde)",
+            "Redémarrer la caméra maintenant","Microphone (synchronisation labiale par volume)","Ignorer les touchers (transparence)",
+            "Le regard suit le toucher à l’écran (optionnel / ADB)","Configurer le débogage Wi-Fi / le regard tactile",
+            "Ouvrir le dossier / les autorisations","Rechercher des modèles dans /vtuberdroid","Sélectionner le fichier JSON du modèle (.model3.json)",
+            "Diagnostic visuel FaceTrack (caméra + points)","Paramètres avancés","Thème de l’application",
+            "Caméra","Résolution de la caméra","FPS de la caméra","FPS du moteur Live2D","FPS de la physique Live2D",
+            "Langue de l’application","Automatique (langue du système)","Português","Enregistrer les paramètres",
+            "Sensibilité du suivi du visage","Mouvement de la tête (gauche/droite)","Inclinaison de la tête (haut/bas)","Clignement des yeux",
+            "Ouverture de la bouche","Direction du regard","Expressions (sourcils, sourire et yeux)","Lissage du mouvement",
+            "Recentrage automatique","Détection du visage","Présence du visage","Suivi du visage","Résolution d’origine","FPS d’origine",
+            "Profil de suivi","Économie de batterie","Performance","Qualité",
+            "Ouverture maximale des yeux (0 = sans limite)",
+            "Points du visage dans l’aperçu (32–478)",
+            "Le modèle calcule toujours les 478 points en interne ; cette option réduit uniquement les points affichés dans le diagnostic."
+        };
         String[] es = {
             "Inicio","Avanzado","Iniciar avatar flotante","Detener overlay y seguimiento",
             "Cámara / FaceTrack — reiniciar y comprobar sesión","Calibrar FaceTrack ahora (mirar al frente durante 1 segundo)",
@@ -171,7 +190,14 @@ public final class AppSettings {
             "Puntos faciales en la vista previa (32–478)",
             "El modelo sigue calculando los 478 puntos internamente; esta opción solo reduce los puntos dibujados en el diagnóstico."
         };
-        for (int i=0; i<pt.length; i++) if (pt[i].equals(source)) return "en".equals(lang) ? en[i] : es[i];
+        for (int i=0; i<pt.length; i++) {
+            if (pt[i].equals(source)) {
+                if ("en".equals(lang)) return en[i];
+                if ("es".equals(lang)) return es[i];
+                if ("fr".equals(lang)) return fr[i];
+                return source;
+            }
+        }
         return source;
     }
 
