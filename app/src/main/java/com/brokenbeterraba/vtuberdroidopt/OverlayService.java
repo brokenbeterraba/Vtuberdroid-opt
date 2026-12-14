@@ -107,6 +107,7 @@ public final class OverlayService extends Service {
     private static final int NOTIFICATION_ID = 4107;
 
     private volatile boolean nativeLoaded;
+    private volatile boolean nativeYuvConverterUnavailable;
     private volatile long cameraGeneration;
     private volatile int appliedTextureSide = -1;
     private volatile int appliedTextureBudgetMb = -1;
@@ -182,6 +183,13 @@ public final class OverlayService extends Service {
                                               float eyeSquintLeft, float eyeSquintRight,
                                               float cheekPuff, float smoothing);
     private native void nativeSetTextureConfig(int maxTextureSide, int memoryBudgetMb, int renderFps, int physicsFps);
+    private native boolean nativeConvertYuv420ToBitmap(
+            ByteBuffer y, ByteBuffer u, ByteBuffer v,
+            int sourceWidth, int sourceHeight, int targetWidth, int targetHeight,
+            int yRowStride, int yPixelStride,
+            int uRowStride, int uPixelStride, int vRowStride, int vPixelStride,
+            int yPosition, int uPosition, int vPosition,
+            int yLimit, int uLimit, int vLimit, Bitmap output);
 
     private WindowManager windowManager;
     private WindowManager.LayoutParams windowParams;
@@ -2324,6 +2332,34 @@ public final class OverlayService extends Service {
         int uvPixelStride = planes[1].getPixelStride();
         int vStride = planes[2].getRowStride();
         int vPixelStride = planes[2].getPixelStride();
+
+        // Convert the camera's direct YUV planes straight into a Bitmap pixel
+        // buffer in native code. This removes the Java per-pixel loop, the
+        // reusable int[] staging buffer and the subsequent Bitmap copy.
+        // Keep the proven Java implementation below as a compatibility fallback.
+        if (nativeLoaded && !nativeYuvConverterUnavailable
+                && yBuffer.isDirect() && uBuffer.isDirect() && vBuffer.isDirect()) {
+            Bitmap output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            boolean converted = false;
+            try {
+                converted = nativeConvertYuv420ToBitmap(
+                        yBuffer, uBuffer, vBuffer,
+                        sourceWidth, sourceHeight, width, height,
+                        yStride, yPixelStride, uvStride, uvPixelStride, vStride, vPixelStride,
+                        yBase, uBase, vBase, yLimit, uLimit, vLimit, output);
+            } catch (Throwable error) {
+                nativeYuvConverterUnavailable = true;
+                VtuberLog.w("Camera", "Native YUV conversion unavailable; using Java fallback: "
+                        + error.getClass().getSimpleName());
+            }
+            if (converted) return output;
+            recycleCameraFrame(output);
+            if (!nativeYuvConverterUnavailable) {
+                nativeYuvConverterUnavailable = true;
+                VtuberLog.w("Camera", "Native YUV conversion rejected this camera buffer; using Java fallback for this session");
+            }
+        }
+
         reusable.ensureSize(width, height);
         int[] pixels = reusable.pixels;
 
