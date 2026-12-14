@@ -159,7 +159,7 @@ public final class AdvancedSettingsActivity extends Activity {
         preview.setOnClickListener(v -> {
             if (android.os.Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 701);
-                Toast.makeText(this, "Conceda a câmera e abra o diagnóstico novamente.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Conceda a câmera e abra o diagnóstico novamente."), Toast.LENGTH_LONG).show();
                 return;
             }
             Intent camera = new Intent(this, OverlayService.class);
@@ -182,7 +182,7 @@ public final class AdvancedSettingsActivity extends Activity {
         exportLogs.setOnClickListener(v -> {
             VtuberLog.i("AdvancedSettings", "User requested diagnostic export");
             VtuberLog.captureLogcatAsync("manual-export");
-            Toast.makeText(this, "Logs em: " + VtuberLog.getLogDirectoryPath(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, AppSettings.text(this, "Logs em: ") + VtuberLog.getLogDirectoryPath(), Toast.LENGTH_LONG).show();
         });
         root.addView(exportLogs);
         CheckBox touchGaze = new CheckBox(this);
