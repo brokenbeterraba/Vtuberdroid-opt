@@ -12,7 +12,7 @@ set_target_properties(vtuberdroid_engine PROPERTIES
     IMPORTED_SONAME "libvtuberdroid_engine.so"
 )
 
-add_library(vtuberdroid_bridge SHARED native_engine_jni.cpp)
+add_library(vtuberdroid_bridge SHARED native_engine_jni.cpp tuning_jni.cpp)
 target_compile_features(vtuberdroid_bridge PRIVATE cxx_std_17)
 target_link_libraries(vtuberdroid_bridge
     PRIVATE
