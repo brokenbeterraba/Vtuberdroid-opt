@@ -73,8 +73,9 @@ public final class AdvancedSettingsActivity extends Activity {
                 AppSettings.CAMERA_FPS, new String[]{"0","12","15","24","30","40","50","60"}, "0");
         addSpinner(root, "FPS do renderizador Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
                 AppSettings.RENDER_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
-        addSpinner(root, "FPS da física Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
+        addSpinner(root, "FPS da física Live2D", new String[]{"12 FPS", "15 FPS (instável)", "24 FPS", "30 FPS (recomendado)", "40 FPS", "50 FPS", "60 FPS"},
                 AppSettings.PHYSICS_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
+        addNote(root, "Aviso: 15 FPS na física pode causar falhas ou instabilidade em alguns modelos Live2D. Prefira 30 FPS.");
         addSpinner(root, "Resolução máxima das texturas (4096 preserva texturas Live2D originais)", new String[]{"240 px (economia)", "512 px", "1024 px", "2048 px", "4096 px (original)"},
                 AppSettings.TEXTURE_SIDE, new String[]{"240","512","1024","2048","4096"}, "2048");
         prefs.edit().putString(AppSettings.TEXTURE_BUDGET,
