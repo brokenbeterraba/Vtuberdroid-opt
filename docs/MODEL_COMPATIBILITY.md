@@ -1,7 +1,7 @@
 # Compatibilidade de modelos Live2D e ajuste do FaceTrack
 
 Este documento descreve os recursos que tornam o VtuberDroid Opt utilizável com
-qualquer modelo Cubism 3/4/5 (`.model3.json` + `.moc3`), mesmo quando o modelo
+modelos Cubism 3/4/5 compatíveis com o runtime Mocari (`.model3.json` + `.moc3`), mesmo quando o modelo
 não traz arquivos de expressão (`.exp3.json`) ou usa nomes de parâmetro fora do
 padrão.
 
@@ -13,11 +13,15 @@ padrão.
 `Configurações avançadas → Controles do modelo`
 
 Ao carregar um modelo, o motor grava `files/engine-state/model-info.json` com
-as partes e os parâmetros do modelo. A tela lista tudo, com busca. Marcar um
-item **força** o valor; desmarcar devolve o controle ao modelo.
+as partes e os parâmetros do modelo. A tela lê o `DisplayInfo` (`.cdi3.json`)
+para mostrar nomes legíveis e agrupar parâmetros; quando esse arquivo ou algum
+nome não existe, usa o ID técnico como fallback. A busca considera nome, ID e
+grupo. Marcar um item **força** o valor; desmarcar devolve o controle ao modelo.
 
 * **Partes**: opacidade de 0% (oculta) a 100% (visível). É assim que se liga e
-  desliga roupa, chapéu, óculos ou qualquer camada, mesmo sem `.exp3.json`.
+  desliga roupa, chapéu, óculos ou qualquer camada que exista como parte
+  independente no modelo, mesmo sem `.exp3.json`. Uma roupa desenhada dentro
+  da mesma malha de outra parte não pode ser removida separadamente.
 * **Parâmetros**: valor fixo entre o mínimo e o máximo do parâmetro (por
   exemplo, troca de pose ou de acessório controlada por parâmetro).
 
