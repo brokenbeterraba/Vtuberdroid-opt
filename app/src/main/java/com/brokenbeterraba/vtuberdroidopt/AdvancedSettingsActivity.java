@@ -36,21 +36,23 @@ public final class AdvancedSettingsActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("Configurações avançadas");
+        title.setText(AppSettings.text(this, "Configurações avançadas"));
         title.setTextSize(23);
         title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
+        sectionHeader(root, "Geral");
         addNote(root, "A câmera usa a melhor saída compatível dentro do limite de entrada do FaceTrack (até 640×480). O aplicativo requer Android 9 (API 28) ou superior.");
         addSpinner(root, "Perfil de rastreamento", new String[]{
                         "Economia de bateria", "Desempenho", "Qualidade"},
                 AppSettings.TRACKING_PROFILE,
                 new String[]{"battery","performance","quality"}, "performance");
         addNote(root, "Economia usa 320×240 a 15 FPS; Desempenho usa 480×360 a 30 FPS na câmera e tenta renderizar a 60 FPS; Qualidade usa até 640×480 e tenta 60 FPS. O Face Landmarker não recebe mais que 640×480: resoluções 720p/2K/4K eram reduzidas e só gastavam recursos.");
-        addSpinner(root, "Idioma do aplicativo", new String[]{"Automático (idioma do sistema)", "Português", "English", "Español"},
-                AppSettings.APP_LANGUAGE, new String[]{"system","pt","en","es"}, "system");
+        addSpinner(root, "Idioma do aplicativo", new String[]{"Automático (idioma do sistema)", "Português", "English", "Español", "Français"},
+                AppSettings.APP_LANGUAGE, new String[]{"system","pt","en","es","fr"}, "system");
 
         addSpinner(root, "Tema do aplicativo", new String[]{"Automático do sistema", "Claro", "Escuro"},
                 AppSettings.APP_THEME, new String[]{"system","light","dark"}, "system");
+        sectionHeader(root, "Câmera e resolução");
         addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
         String storedCameraSize = AppSettings.string(this, AppSettings.CAMERA_SIZE, "original");
@@ -71,6 +73,7 @@ public final class AdvancedSettingsActivity extends Activity {
         }
         addSpinner(root, "Resolução máxima do FaceTrack", cameraSizeLabels,
                 AppSettings.CAMERA_SIZE, cameraSizeValues, "original");
+        sectionHeader(root, "Gráficos e desempenho");
         addSpinner(root, "FPS da câmera", new String[]{"FPS original", "12 FPS", "15 FPS", "24 FPS", "30 FPS", "40 FPS", "50 FPS", "60 FPS"},
                 AppSettings.CAMERA_FPS, new String[]{"0","12","15","24","30","40","50","60"}, "0");
         addSpinner(root, "FPS do renderizador Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
@@ -78,6 +81,7 @@ public final class AdvancedSettingsActivity extends Activity {
         addSpinner(root, "FPS da física Live2D", new String[]{"12 FPS", "15 FPS (instável)", "24 FPS", "30 FPS (recomendado)", "40 FPS", "50 FPS", "60 FPS"},
                 AppSettings.PHYSICS_FPS, new String[]{"12","15","24","30","40","50","60"}, "30");
         addNote(root, "Aviso: 15 FPS na física pode causar falhas ou instabilidade em alguns modelos Live2D. Prefira 30 FPS.");
+        sectionHeader(root, "Modelo e memória");
         addSpinner(root, "Resolução máxima das texturas (4096 preserva texturas Live2D originais)", new String[]{"240 px (economia)", "512 px", "1024 px", "2048 px", "4096 px (original)"},
                 AppSettings.TEXTURE_SIDE, new String[]{"240","512","1024","2048","4096"}, "2048");
         prefs.edit().putString(AppSettings.TEXTURE_BUDGET,
@@ -85,7 +89,7 @@ public final class AdvancedSettingsActivity extends Activity {
         addSpinner(root, "Orçamento de memória de texturas", new String[]{"32 MB", "64 MB (padrão)", "80 MB", "100 MB"},
                 AppSettings.TEXTURE_BUDGET, new String[]{"32","64","80","100"}, "64");
 
-        addNote(root, "Sensibilidade do rastreamento facial");
+        sectionHeader(root, "Sensibilidade e FaceTrack");
         addSeek(root, "Movimento da cabeça (esquerda/direita)", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
         addSeek(root, "Inclinação da cabeça (cima/baixo)", AppSettings.SENSITIVITY_PITCH, 50, 300, 175, "%");
         addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 100, "%");
@@ -98,6 +102,7 @@ public final class AdvancedSettingsActivity extends Activity {
         addSeek(root, "Sensibilidade do microfone", AppSettings.MIC_LIPSYNC_SENSITIVITY, 50, 300, 100, "%");
         addSeek(root, "Filtro de ruído do microfone", AppSettings.MIC_NOISE_GATE, 0, 30, 8, "‰");
 
+        sectionHeader(root, "Calibração e detecção facial");
         addSpinner(root, "Recalibração automática", new String[]{
                 "Fixo — não recalibrar automaticamente",
                 "A cada 2 segundos", "A cada 5 segundos",
@@ -132,27 +137,29 @@ public final class AdvancedSettingsActivity extends Activity {
         addSeek(root, "Quantidade de pontos faciais na prévia (32–478)", AppSettings.MAX_TRACKING_LANDMARKS,
                 32, 478, AppSettings.maxTrackingLandmarks(this), " pontos");
 
+        sectionHeader(root, "Controles do modelo");
         addNote(root, "Ajuste fino e compatibilidade de modelos");
         Button tuning = new Button(this);
-        tuning.setText("Ajuste fino do rastreamento (ganho, zona morta, inversão)");
+        tuning.setText(AppSettings.text(this, "Ajuste fino do rastreamento (ganho, zona morta, inversão)"));
         ThemeHelper.styleButton(this, tuning);
         tuning.setOnClickListener(v -> startActivity(new Intent(this, TuningActivity.class)));
         root.addView(tuning);
 
         Button modelControls = new Button(this);
-        modelControls.setText("Controles do modelo (roupas, acessórios, partes e parâmetros)");
+        modelControls.setText(AppSettings.text(this, "Controles do modelo (roupas, acessórios, partes e parâmetros)"));
         ThemeHelper.styleButton(this, modelControls);
         modelControls.setOnClickListener(v -> startActivity(new Intent(this, ModelControlsActivity.class)));
         root.addView(modelControls);
 
+        sectionHeader(root, "Diagnóstico e ferramentas");
         addNote(root, "Ferramentas de diagnóstico");
         Button preview = new Button(this);
-        preview.setText("Pré-visualização e pontos do FaceTrack");
+        preview.setText(AppSettings.text(this, "Pré-visualização e pontos do FaceTrack"));
         ThemeHelper.styleButton(this, preview);
         preview.setOnClickListener(v -> {
             if (android.os.Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 701);
-                Toast.makeText(this, "Conceda a câmera e abra o diagnóstico novamente.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Conceda a câmera e abra o diagnóstico novamente."), Toast.LENGTH_LONG).show();
                 return;
             }
             Intent camera = new Intent(this, OverlayService.class);
@@ -164,18 +171,18 @@ public final class AdvancedSettingsActivity extends Activity {
         root.addView(preview);
 
         Button adbTools = new Button(this);
-        adbTools.setText("Depuração ADB / olhar por toque");
+        adbTools.setText(AppSettings.text(this, "Depuração ADB / olhar por toque"));
         ThemeHelper.styleButton(this, adbTools);
         adbTools.setOnClickListener(v -> startActivity(new Intent(this, TouchDebugActivity.class)));
         root.addView(adbTools);
 
         Button exportLogs = new Button(this);
-        exportLogs.setText("Salvar diagnóstico e logs");
+        exportLogs.setText(AppSettings.text(this, "Salvar diagnóstico e logs"));
         ThemeHelper.styleButton(this, exportLogs);
         exportLogs.setOnClickListener(v -> {
             VtuberLog.i("AdvancedSettings", "User requested diagnostic export");
             VtuberLog.captureLogcatAsync("manual-export");
-            Toast.makeText(this, "Logs em: " + VtuberLog.getLogDirectoryPath(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, AppSettings.text(this, "Logs em: ") + VtuberLog.getLogDirectoryPath(), Toast.LENGTH_LONG).show();
         });
         root.addView(exportLogs);
         CheckBox touchGaze = new CheckBox(this);
@@ -214,6 +221,21 @@ public final class AdvancedSettingsActivity extends Activity {
         });
         root.addView(save);
         setContentView(scroll);
+    }
+
+
+    private void sectionHeader(LinearLayout root, String title) {
+        TextView header = new TextView(this);
+        header.setText(AppSettings.text(this, title));
+        header.setTextColor(ThemeHelper.primaryText(this));
+        header.setTextSize(16);
+        header.setTypeface(null, android.graphics.Typeface.BOLD);
+        header.setPadding(0, dp(20), 0, dp(8));
+        root.addView(header);
+        android.view.View divider = new android.view.View(this);
+        divider.setBackgroundColor(ThemeHelper.secondaryText(this));
+        root.addView(divider, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
     }
 
     private void addNote(LinearLayout root, String text) {

@@ -96,7 +96,7 @@ public final class TouchDebugActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("Depuração Wi-Fi • olhar por toque");
+        title.setText(AppSettings.text(this, "Depuração Wi-Fi • olhar por toque"));
         title.setTextSize(22);
         title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
@@ -138,7 +138,7 @@ public final class TouchDebugActivity extends Activity {
         status.setTextColor(ThemeHelper.secondaryText(this));
         status.setPadding(0, dp(14), 0, dp(8));
         status.setGravity(Gravity.START);
-        status.setText("Captura desligada. Nenhuma coordenada está sendo lida.");
+        status.setText(AppSettings.text(this, "Captura desligada. Nenhuma coordenada está sendo lida."));
         root.addView(status);
 
         setContentView(scroll);

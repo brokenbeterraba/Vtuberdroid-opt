@@ -105,28 +105,69 @@ public final class MainActivity extends Activity {
     }
 
     private void showCameraResolutionSetup() {
-        final String[] profiles = {"Economia de bateria", "Desempenho", "Qualidade"};
         final String[] descriptions = {
-                "Economia de bateria\nMenor resolução de rastreamento, captura/renderização a 15 FPS, física a 30 FPS e texturas de até 240 px.",
-                "Desempenho\nCaptura reduzida para buscar 60 FPS, física a 30 FPS e texturas de até 512 px. Os pontos da prévia podem ser ajustados em Avançado.",
-                "Qualidade\nUsa a maior resolução de câmera identificada e busca 60 FPS, mantendo o limite de textura configurado."
+                AppSettings.text(this, "Economia de bateria\\nMenor resolução de rastreamento, captura/renderização a 15 FPS, física a 30 FPS e texturas de até 240 px."),
+                AppSettings.text(this, "Desempenho\\nCaptura reduzida para buscar 60 FPS, física a 30 FPS e texturas de até 512 px. Os pontos da prévia podem ser ajustados em Avançado."),
+                AppSettings.text(this, "Qualidade\\nUsa a maior resolução de câmera identificada e busca 60 FPS, mantendo o limite de textura configurado.")
         };
         final int[] selected = {1};
         String current = AppSettings.string(this, AppSettings.TRACKING_PROFILE, "performance");
         if ("battery".equals(current)) selected[0] = 0;
         else if ("quality".equals(current)) selected[0] = 2;
 
-        new AlertDialog.Builder(this)
-                .setTitle("Configuração inicial — escolha um perfil")
-                .setSingleChoiceItems(descriptions, selected[0],
-                        (dialog, which) -> selected[0] = which)
+        android.widget.ScrollView profileScroll = new android.widget.ScrollView(this);
+        profileScroll.setFillViewport(true);
+        LinearLayout options = new LinearLayout(this);
+        options.setOrientation(LinearLayout.VERTICAL);
+        options.setPadding(dp(8), dp(4), dp(8), dp(4));
+        profileScroll.addView(options);
+        android.widget.RadioButton[] choices = new android.widget.RadioButton[descriptions.length];
+
+        for (int i = 0; i < descriptions.length; i++) {
+            final int index = i;
+            android.widget.RadioButton choice = new android.widget.RadioButton(this);
+            choices[i] = choice;
+            choice.setText(descriptions[i]);
+            choice.setTextSize(14);
+            choice.setTextColor(ThemeHelper.primaryText(this));
+            choice.setPadding(dp(8), dp(14), dp(8), dp(14));
+            choice.setMinHeight(dp(92));
+            choice.setGravity(Gravity.CENTER_VERTICAL);
+            choice.setChecked(i == selected[0]);
+            choice.setOnClickListener(v -> {
+                selected[0] = index;
+                for (int j = 0; j < choices.length; j++) choices[j].setChecked(j == index);
+            });
+            options.addView(choice, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            if (i < descriptions.length - 1) {
+                android.view.View divider = new android.view.View(this);
+                divider.setBackgroundColor(ThemeHelper.secondaryText(this));
+                options.addView(divider, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+            }
+        }
+
+        AlertDialog profileDialog = new AlertDialog.Builder(this)
+                .setTitle(AppSettings.text(this, "Configuração inicial — escolha um perfil"))
+                .setView(profileScroll)
                 .setCancelable(false)
                 .setPositiveButton("OK", (dialog, which) -> {
                     String profile = selected[0] == 0 ? "battery"
                             : selected[0] == 2 ? "quality" : "performance";
                     detectCameraResolution(profile);
                 })
-                .show();
+                .create();
+        profileDialog.setOnShowListener(dialog -> {
+            android.view.Window window = profileDialog.getWindow();
+            if (window != null) {
+                int screenHeight = getResources().getDisplayMetrics().heightPixels;
+                window.setLayout((int)(getResources().getDisplayMetrics().widthPixels * 0.92f),
+                        (int)(screenHeight * 0.78f));
+            }
+        });
+        profileDialog.show();
     }
 
     private void detectCameraResolution(String profile) {
@@ -522,7 +563,7 @@ public final class MainActivity extends Activity {
                     (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Model3 JSON",
                     modelFile.getAbsolutePath()));
-            Toast.makeText(this, "Caminho copiado.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, AppSettings.text(this, "Caminho copiado."), Toast.LENGTH_SHORT).show();
             return true;
         });
         menu.show();
@@ -558,7 +599,7 @@ public final class MainActivity extends Activity {
             // clothing, ears and accessory toggles, even when model3.json omits them.
             scanExpressionFiles(modelFile.getParentFile(), expressionFiles, seen, 0);
             if (expressionFiles.isEmpty()) {
-                Toast.makeText(this, "Nenhum arquivo .exp3.json foi encontrado neste modelo.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Nenhum arquivo .exp3.json foi encontrado neste modelo."), Toast.LENGTH_LONG).show();
                 return;
             }
 
@@ -619,7 +660,7 @@ public final class MainActivity extends Activity {
             scanExpressionFiles(modelFile.getParentFile(), files, seen, 0);
             JSONArray nativeParts = readModelParts(modelFile);
             if (files.isEmpty() && nativeParts.length() == 0) {
-                Toast.makeText(this, "Nenhuma parte Cubism ou expressão .exp3.json encontrada.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Nenhuma parte Cubism ou expressão .exp3.json encontrada."), Toast.LENGTH_LONG).show();
                 return;
             }
 
@@ -837,7 +878,7 @@ public final class MainActivity extends Activity {
 
         String conflict = findVariantParameterConflict(active);
         if (!conflict.isEmpty()) {
-            Toast.makeText(this, "Parâmetro compartilhado: " + conflict
+            Toast.makeText(this, AppSettings.text(this, "Parâmetro compartilhado: ") + conflict
                     + ". Essas peças podem se sobrepor.", Toast.LENGTH_LONG).show();
         }
         sendModelVariantCommand(modelFile, assetPath, enabled);
@@ -908,7 +949,7 @@ public final class MainActivity extends Activity {
         try {
             JSONObject motions = readModelReferences(modelFile).optJSONObject("Motions");
             if (motions == null || motions.length() == 0) {
-                Toast.makeText(this, "Este modelo não declara motions no model3.json.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Este modelo não declara motions no model3.json."), Toast.LENGTH_LONG).show();
                 return;
             }
             java.util.ArrayList<String> labels = new java.util.ArrayList<>();
@@ -928,7 +969,7 @@ public final class MainActivity extends Activity {
                 }
             }
             if (paths.isEmpty()) {
-                Toast.makeText(this, "Nenhuma motion válida foi declarada pelo modelo.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Nenhuma motion válida foi declarada pelo modelo."), Toast.LENGTH_LONG).show();
                 return;
             }
             labels.add("Parar animação");
@@ -1051,20 +1092,20 @@ public final class MainActivity extends Activity {
                 }
             }
             if (path == null) {
-                Toast.makeText(this, "Escolha o JSON no armazenamento compartilhado para manter os arquivos relativos.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Escolha o JSON no armazenamento compartilhado para manter os arquivos relativos."), Toast.LENGTH_LONG).show();
                 return;
             }
             File selected = new File(path);
             if (!selected.isFile() || !selected.getName().toLowerCase().endsWith(".model3.json")) {
-                Toast.makeText(this, "Selecione o arquivo de entrada .model3.json, não um expression/physics JSON isolado.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Selecione o arquivo de entrada .model3.json, não um expression/physics JSON isolado."), Toast.LENGTH_LONG).show();
                 return;
             }
             persistSelectedModel(selected);
             status.setText("Modelo selecionado pelo seletor: " + selectedModelPath
                     + "\nMantenha todos os arquivos referenciados na estrutura relativa original.");
-            Toast.makeText(this, "Arquivo model3.json selecionado.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, AppSettings.text(this, "Arquivo model3.json selecionado."), Toast.LENGTH_SHORT).show();
         } catch (Exception error) {
-            Toast.makeText(this, "Falha ao abrir o JSON: " + error.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, AppSettings.text(this, "Falha ao abrir o JSON: ") + error.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -1105,7 +1146,7 @@ public final class MainActivity extends Activity {
 
     private void startOverlay() {
         if (selectedModelPath == null || selectedModelPath.isEmpty()) {
-            Toast.makeText(this, "Selecione um modelo Live2D primeiro.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, AppSettings.text(this, "Selecione um modelo Live2D primeiro."), Toast.LENGTH_SHORT).show();
             return;
         }
         if (!Settings.canDrawOverlays(this)) {
@@ -1140,7 +1181,7 @@ public final class MainActivity extends Activity {
         } catch (RuntimeException error) {
             dismissStartLoading();
             status.setText("Falha ao iniciar: " + error.getMessage());
-            Toast.makeText(this, "Não foi possível iniciar o personagem flutuante.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, AppSettings.text(this, "Não foi possível iniciar o personagem flutuante."), Toast.LENGTH_LONG).show();
         }
     }
 

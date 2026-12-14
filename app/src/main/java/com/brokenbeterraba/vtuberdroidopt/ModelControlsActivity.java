@@ -80,7 +80,7 @@ public final class ModelControlsActivity extends Activity {
         root.setBackgroundColor(ThemeHelper.background(this));
 
         TextView title = new TextView(this);
-        title.setText("Controles do modelo");
+        title.setText(AppSettings.text(this, "Controles do modelo"));
         title.setTextSize(23);
         title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
@@ -92,7 +92,7 @@ public final class ModelControlsActivity extends Activity {
         root.addView(status);
 
         EditText search = new EditText(this);
-        search.setHint("Buscar parte ou parâmetro");
+        search.setHint(AppSettings.text(this, "Buscar parte ou parâmetro"));
         search.setSingleLine(true);
         search.setTextColor(ThemeHelper.primaryText(this));
         search.setHintTextColor(ThemeHelper.mutedText(this));
@@ -107,7 +107,7 @@ public final class ModelControlsActivity extends Activity {
         root.addView(search);
 
         Button reset = new Button(this);
-        reset.setText("Remover todos os ajustes deste modelo");
+        reset.setText(AppSettings.text(this, "Remover todos os ajustes deste modelo"));
         ThemeHelper.styleButton(this, reset);
         reset.setOnClickListener(v -> {
             overrides.clear();
@@ -171,7 +171,7 @@ public final class ModelControlsActivity extends Activity {
     private void render() {
         list.removeAllViews();
         if (partIds.isEmpty() && parameters.isEmpty()) {
-            status.setText("Nenhum modelo foi carregado ainda. Abra o avatar uma vez e volte aqui.");
+            status.setText(AppSettings.text(this, "Nenhum modelo foi carregado ainda. Abra o avatar uma vez e volte aqui."));
             return;
         }
         String shortName = modelName.substring(modelName.lastIndexOf('/') + 1);

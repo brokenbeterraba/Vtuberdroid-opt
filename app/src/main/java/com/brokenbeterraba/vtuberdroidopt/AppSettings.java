@@ -111,9 +111,22 @@ public final class AppSettings {
     public static String language(Context context) {
         String selected = string(context, APP_LANGUAGE, "system");
         if (!"system".equals(selected)) return selected;
-        Locale locale = Build.VERSION.SDK_INT >= 24 ? context.getResources().getConfiguration().getLocales().get(0)
+
+        Locale locale = Build.VERSION.SDK_INT >= 24
+                ? context.getResources().getConfiguration().getLocales().get(0)
                 : context.getResources().getConfiguration().locale;
-        return locale == null ? "pt" : locale.getLanguage();
+        if (locale == null) return "pt";
+
+        String language = locale.getLanguage();
+        if ("pt".equals(language) || "en".equals(language)
+                || "es".equals(language) || "fr".equals(language)) return language;
+
+        // Use the country from Android's locale only; this does not request GPS/location access.
+        String country = locale.getCountry().toUpperCase(Locale.ROOT);
+        if (java.util.Arrays.asList("BR","PT","AO","MZ","CV","GW","ST","TL","GQ").contains(country)) return "pt";
+        if (java.util.Arrays.asList("ES","MX","AR","BO","CL","CO","CR","CU","DO","EC","SV","GT","HN","NI","PA","PY","PE","PR","UY","VE").contains(country)) return "es";
+        if (java.util.Arrays.asList("FR","SN","CI","CM","CD","CG","GA","ML","NE","BF","TG","BJ","GN","MG","DJ","HT","RW","BI","CF","TD","KM").contains(country)) return "fr";
+        return "en";
     }
 
     public static String text(Context context, String source) {
@@ -154,6 +167,23 @@ public final class AppSettings {
             "Face points in preview (32–478)",
             "The model still computes all 478 points internally; this option only reduces the points drawn in diagnostics."
         };
+        String[] fr = {
+            "Accueil","Avancé","Démarrer l’avatar flottant","Arrêter la superposition et le suivi",
+            "Caméra / FaceTrack — redémarrer et vérifier la session","Calibrer FaceTrack maintenant (regarder droit devant pendant 1 seconde)",
+            "Redémarrer la caméra maintenant","Microphone (synchronisation labiale par volume)","Ignorer les touchers (transparence)",
+            "Le regard suit le toucher à l’écran (optionnel / ADB)","Configurer le débogage Wi-Fi / le regard tactile",
+            "Ouvrir le dossier / les autorisations","Rechercher des modèles dans /vtuberdroid","Sélectionner le fichier JSON du modèle (.model3.json)",
+            "Diagnostic visuel FaceTrack (caméra + points)","Paramètres avancés","Thème de l’application",
+            "Caméra","Résolution de la caméra","FPS de la caméra","FPS du moteur Live2D","FPS de la physique Live2D",
+            "Langue de l’application","Automatique (langue du système)","Português","Enregistrer les paramètres",
+            "Sensibilité du suivi du visage","Mouvement de la tête (gauche/droite)","Inclinaison de la tête (haut/bas)","Clignement des yeux",
+            "Ouverture de la bouche","Direction du regard","Expressions (sourcils, sourire et yeux)","Lissage du mouvement",
+            "Recentrage automatique","Détection du visage","Présence du visage","Suivi du visage","Résolution d’origine","FPS d’origine",
+            "Profil de suivi","Économie de batterie","Performance","Qualité",
+            "Ouverture maximale des yeux (0 = sans limite)",
+            "Points du visage dans l’aperçu (32–478)",
+            "Le modèle calcule toujours les 478 points en interne ; cette option réduit uniquement les points affichés dans le diagnostic."
+        };
         String[] es = {
             "Inicio","Avanzado","Iniciar avatar flotante","Detener overlay y seguimiento",
             "Cámara / FaceTrack — reiniciar y comprobar sesión","Calibrar FaceTrack ahora (mirar al frente durante 1 segundo)",
@@ -171,10 +201,83 @@ public final class AppSettings {
             "Puntos faciales en la vista previa (32–478)",
             "El modelo sigue calculando los 478 puntos internamente; esta opción solo reduce los puntos dibujados en el diagnóstico."
         };
-        for (int i=0; i<pt.length; i++) if (pt[i].equals(source)) return "en".equals(lang) ? en[i] : es[i];
+        for (int i=0; i<pt.length; i++) {
+            if (pt[i].equals(source)) {
+                if ("en".equals(lang)) return en[i];
+                if ("es".equals(lang)) return es[i];
+                if ("fr".equals(lang)) return fr[i];
+                return source;
+            }
+        }
+        return translateExtra(lang, source);
+    }
+
+
+    private static String translateExtra(String lang, String source) {
+        String[] keys = new String[] {"Parar","Live2D overlay ativo","Geral","Câmera e resolução","Gráficos e desempenho","Modelo e memória","Sensibilidade e FaceTrack","Calibração e detecção facial","Controles do modelo","Diagnóstico e ferramentas","Français","Configurações avançadas","A câmera usa a melhor saída compatível dentro do limite de entrada do FaceTrack (até 640×480). O aplicativo requer Android 9 (API 28) ou superior.","Perfil de rastreamento","Idioma do aplicativo","Automático (idioma do sistema)","Português","Tema do aplicativo","Automático do sistema","Claro","Escuro","Frontal","Traseira","Resolução máxima do FaceTrack","Resolução original (até 640×480)","FPS original","FPS do renderizador Live2D","FPS da física Live2D","Resolução máxima das texturas (4096 preserva texturas Live2D originais)","Orçamento de memória de texturas","Movimento da cabeça (esquerda/direita)","Inclinação da cabeça (cima/baixo)","Piscar dos olhos","Abertura da boca","Direção do olhar","Expressões (sobrancelhas, sorriso e olhos)","Suavização do movimento","Recalibração automática","Fixo — não recalibrar automaticamente","A cada 2 segundos","A cada 5 segundos","A cada 10 segundos","Somente quando perder o rosto","Vincular os olhos quando o rosto estiver virado","Ângulo para vincular os olhos","Ajuste fino do rastreamento (ganho, zona morta, inversão)","Controles do modelo (roupas, acessórios, partes e parâmetros)","Pré-visualização e pontos do FaceTrack","Depuração ADB / olhar por toque","Salvar diagnóstico e logs","Configurações salvas."};
+        String[] en = new String[] {"Stop","Live2D overlay active","General","Camera and resolution","Graphics and performance","Model and memory","Sensitivity and FaceTrack","Calibration and face detection","Model controls","Diagnostics and tools","French","Advanced settings","The camera uses the best compatible output within the FaceTrack input limit (up to 640×480). Android 9 (API 28) or later is required.","Tracking profile","App language","Automatic (system language)","Portuguese","App theme","System default","Light","Dark","Front","Rear","FaceTrack maximum resolution","Original resolution (up to 640×480)","Original FPS","Live2D renderer FPS","Live2D physics FPS","Maximum texture resolution (4096 preserves original Live2D textures)","Texture memory budget","Head movement (left/right)","Head tilt (up/down)","Eye blinking","Mouth opening","Gaze direction","Expressions (eyebrows, smile and eyes)","Motion smoothing","Automatic recalibration","Fixed — do not recalibrate automatically","Every 2 seconds","Every 5 seconds","Every 10 seconds","Only when the face is lost","Link eyes when the face is turned","Eye-link angle","Tracking fine-tuning (gain, dead zone, inversion)","Model controls (clothing, accessories, parts and parameters)","FaceTrack preview and landmarks","ADB debugging / touch gaze","Save diagnostics and logs","Settings saved."};
+        String[] es = new String[] {"Detener","Superposición Live2D activa","General","Cámara y resolución","Gráficos y rendimiento","Modelo y memoria","Sensibilidad y FaceTrack","Calibración y detección facial","Controles del modelo","Diagnóstico y herramientas","Francés","Configuración avanzada","La cámara usa la mejor salida compatible dentro del límite de entrada de FaceTrack (hasta 640×480). Se requiere Android 9 (API 28) o posterior.","Perfil de seguimiento","Idioma de la aplicación","Automático (idioma del sistema)","Portugués","Tema de la aplicación","Automático del sistema","Claro","Oscuro","Frontal","Trasera","Resolución máxima de FaceTrack","Resolución original (hasta 640×480)","FPS original","FPS del renderizador Live2D","FPS de física Live2D","Resolución máxima de texturas (4096 conserva las texturas Live2D originales)","Límite de memoria de texturas","Movimiento de cabeza (izquierda/derecha)","Inclinación de cabeza (arriba/abajo)","Parpadeo","Apertura de boca","Dirección de la mirada","Expresiones (cejas, sonrisa y ojos)","Suavizado del movimiento","Recalibración automática","Fijo — no recalibrar automáticamente","Cada 2 segundos","Cada 5 segundos","Cada 10 segundos","Solo cuando se pierda el rostro","Vincular los ojos cuando el rostro esté girado","Ángulo para vincular los ojos","Ajuste fino del seguimiento (ganancia, zona muerta, inversión)","Controles del modelo (ropa, accesorios, partes y parámetros)","Vista previa y puntos de FaceTrack","Depuración ADB / mirada táctil","Guardar diagnóstico y registros","Configuración guardada."};
+        String[] fr = new String[] {"Arrêter","Superposition Live2D active","Général","Caméra et résolution","Graphismes et performances","Modèle et mémoire","Sensibilité et FaceTrack","Calibration et détection du visage","Contrôles du modèle","Diagnostic et outils","Français","Paramètres avancés","La caméra utilise la meilleure sortie compatible dans la limite d’entrée de FaceTrack (jusqu’à 640×480). Android 9 (API 28) ou version ultérieure est requis.","Profil de suivi","Langue de l’application","Automatique (langue du système)","Portugais","Thème de l’application","Automatique du système","Clair","Sombre","Avant","Arrière","Résolution maximale de FaceTrack","Résolution d’origine (jusqu’à 640×480)","FPS d’origine","FPS du moteur Live2D","FPS de la physique Live2D","Résolution maximale des textures (4096 conserve les textures Live2D originales)","Budget mémoire des textures","Mouvement de la tête (gauche/droite)","Inclinaison de la tête (haut/bas)","Clignement des yeux","Ouverture de la bouche","Direction du regard","Expressions (sourcils, sourire et yeux)","Lissage du mouvement","Recalibrage automatique","Fixe — ne pas recalibrer automatiquement","Toutes les 2 secondes","Toutes les 5 secondes","Toutes les 10 secondes","Uniquement lorsque le visage est perdu","Lier les yeux lorsque le visage est tourné","Angle de liaison des yeux","Réglage fin du suivi (gain, zone morte, inversion)","Contrôles du modèle (vêtements, accessoires, parties et paramètres)","Aperçu et points FaceTrack","Débogage ADB / regard tactile","Enregistrer le diagnostic et les journaux","Paramètres enregistrés."};
+        for (int i = 0; i < keys.length; i++) {
+            if (keys[i].equals(source)) {
+                if ("en".equals(lang)) return en[i];
+                if ("es".equals(lang)) return es[i];
+                if ("fr".equals(lang)) return fr[i];
+            }
+        }
+        if ("Configuração inicial — escolha um perfil".equals(source)) {
+            return "en".equals(lang) ? "Initial setup — choose a profile"
+                    : "es".equals(lang) ? "Configuración inicial — elige un perfil"
+                    : "Configuration initiale — choisissez un profil";
+        }
+        if (source.startsWith("Economia de bateria\\nMenor resolução")) {
+            return "en".equals(lang) ? "Battery saver\\nLower tracking resolution, capture/rendering at 15 FPS, physics at 30 FPS and textures up to 240 px."
+                    : "es".equals(lang) ? "Ahorro de batería\\nMenor resolución de seguimiento, captura/renderizado a 15 FPS, física a 30 FPS y texturas de hasta 240 px."
+                    : "Économie de batterie\\nRésolution de suivi réduite, capture/rendu à 15 FPS, physique à 30 FPS et textures jusqu’à 240 px.";
+        }
+        if (source.startsWith("Desempenho\\nCaptura reduzida")) {
+            return "en".equals(lang) ? "Performance\\nReduced capture to target 60 FPS, physics at 30 FPS and textures up to 512 px. Preview points can be adjusted in Advanced."
+                    : "es".equals(lang) ? "Rendimiento\\nCaptura reducida para buscar 60 FPS, física a 30 FPS y texturas de hasta 512 px. Los puntos de vista previa se ajustan en Avanzado."
+                    : "Performance\\nCapture réduite pour viser 60 FPS, physique à 30 FPS et textures jusqu’à 512 px. Les points d’aperçu se règlent dans Avancé.";
+        }
+        if (source.startsWith("Qualidade\\nUsa a maior resolução")) {
+            return "en".equals(lang) ? "Quality\\nUses the highest detected camera resolution and targets 60 FPS, respecting the configured texture limit."
+                    : "es".equals(lang) ? "Calidad\\nUsa la mayor resolución de cámara detectada y busca 60 FPS, respetando el límite de texturas configurado."
+                    : "Qualité\\nUtilise la résolution de caméra détectée la plus élevée et vise 60 FPS, en respectant la limite de textures configurée.";
+        }
+        return translateScreenExtra(lang, source);
+    }
+
+
+    private static String translateSettingsExtra(String lang, String source) {
+        String[] keys = new String[] {"Buscar parte ou parâmetro","Partes (roupas, acessórios, camadas)","Parâmetros","Modelo: ","FPS da câmera","FPS do renderizador Live2D","FPS da física Live2D","Resolução original (até 640×480)","160 × 120","320 × 240","480 × 360","640 × 360 (16:9)","640 × 480 (4:3)","12 FPS","15 FPS","24 FPS","30 FPS (padrão)","30 FPS (recomendado)","15 FPS (instável)","40 FPS","50 FPS","60 FPS","240 px (economia)","512 px","1024 px","2048 px","4096 px (original)","32 MB","64 MB (padrão)","80 MB","100 MB","Piscar dos olhos","Sensibilidade do microfone","Filtro de ruído do microfone","Confiança mínima do detector facial (valores maiores evitam falsos positivos, mas podem perder o rosto em luz ruim)","Detecção do rosto","Presença do rosto","Rastreamento do rosto","Quantidade de pontos faciais na prévia (32–478)","pontos","Salvar configurações"};
+        String[] en = new String[] {"Search parts or parameters","Parts (clothing, accessories, layers)","Parameters","Model: ","Camera FPS","Live2D renderer FPS","Live2D physics FPS","Original resolution (up to 640×480)","160 × 120","320 × 240","480 × 360","640 × 360 (16:9)","640 × 480 (4:3)","12 FPS","15 FPS","24 FPS","30 FPS (default)","30 FPS (recommended)","15 FPS (unstable)","40 FPS","50 FPS","60 FPS","240 px (saver)","512 px","1024 px","2048 px","4096 px (original)","32 MB","64 MB (default)","80 MB","100 MB","Eye blinking","Microphone sensitivity","Microphone noise filter","Minimum face detector confidence (higher values reduce false positives but may lose the face in poor lighting)","Face detection","Face presence","Face tracking","Face points in preview (32–478)","points","Save settings"};
+        String[] es = new String[] {"Buscar partes o parámetros","Partes (ropa, accesorios, capas)","Parámetros","Modelo: ","FPS de cámara","FPS del renderizador Live2D","FPS de física Live2D","Resolución original (hasta 640×480)","160 × 120","320 × 240","480 × 360","640 × 360 (16:9)","640 × 480 (4:3)","12 FPS","15 FPS","24 FPS","30 FPS (predeterminado)","30 FPS (recomendado)","15 FPS (inestable)","40 FPS","50 FPS","60 FPS","240 px (ahorro)","512 px","1024 px","2048 px","4096 px (original)","32 MB","64 MB (predeterminado)","80 MB","100 MB","Parpadeo","Sensibilidad del micrófono","Filtro de ruido del micrófono","Confianza mínima del detector facial (valores más altos evitan falsos positivos, pero pueden perder el rostro con poca luz)","Detección del rostro","Presencia del rostro","Seguimiento del rostro","Puntos faciales en vista previa (32–478)","puntos","Guardar configuración"};
+        String[] fr = new String[] {"Rechercher des parties ou des paramètres","Parties (vêtements, accessoires, couches)","Paramètres","Modèle : ","FPS de la caméra","FPS du moteur Live2D","FPS de la physique Live2D","Résolution d’origine (jusqu’à 640×480)","160 × 120","320 × 240","480 × 360","640 × 360 (16:9)","640 × 480 (4:3)","12 FPS","15 FPS","24 FPS","30 FPS (par défaut)","30 FPS (recommandé)","15 FPS (instable)","40 FPS","50 FPS","60 FPS","240 px (économie)","512 px","1024 px","2048 px","4096 px (original)","32 Mo","64 Mo (par défaut)","80 Mo","100 Mo","Clignement des yeux","Sensibilité du microphone","Filtre anti-bruit du microphone","Confiance minimale du détecteur de visage (des valeurs plus élevées réduisent les faux positifs, mais peuvent perdre le visage en faible luminosité)","Détection du visage","Présence du visage","Suivi du visage","Points du visage dans l’aperçu (32–478)","points","Enregistrer les paramètres"};
+        for (int i = 0; i < keys.length; i++) {
+            if (keys[i].equals(source)) {
+                if ("en".equals(lang)) return en[i];
+                if ("es".equals(lang)) return es[i];
+                if ("fr".equals(lang)) return fr[i];
+            }
+        }
         return source;
     }
 
+    private static String translateScreenExtra(String lang, String source) {
+        String[] keys = new String[] {"Resolução da câmera não identificada","Principal","Avançada","Iniciando personagem flutuante","Redefinir posição e tamanho do personagem","Modelos Live2D","Cada entrada representa um arquivo .model3.json. Texturas, motions, expressions e physics pertencem ao modelo e não aparecem como personagens separados.","Sair e encerrar todos os processos","Opções do modelo — expressões / variantes","Parar expressões / voltar ao padrão","Falha ao ler opções do modelo","Cabelos, roupas e acessórios","Partes nativas Cubism","Mostrar todas as partes nativas","Variantes por expressão (.exp3.json)","Ativo","Desativar todas as variantes por expressão","Falha ao carregar peças do modelo","Animações do modelo","Falha ao ler motions","Componentes do modelo","Não foi possível ler o JSON","Permita exibir sobre outros apps e toque em iniciar novamente.","Não foi possível iniciar o personagem flutuante.","Conceder acesso ao armazenamento","Remover todos os ajustes deste modelo","Nenhum modelo foi carregado ainda. Abra o avatar uma vez e volte aqui.","Ajuste fino do rastreamento","Restaurar todos os ajustes","Inverter direção","Depuração Wi-Fi • olhar por toque","Abrir / instalar Shizuku","Conectar e iniciar captura ADB","Parar captura ADB","Captura desligada. Nenhuma coordenada está sendo lida.","Inclinar a cabeça junto com a personagem (rotação lateral)","Recentrar quando o rosto sair do enquadramento","Olhar acompanha onde toco na tela (ADB opcional)","Ativar gravação persistente de logs e diagnósticos"};
+        String[] en = new String[] {"Camera resolution not detected","Home","Advanced","Starting floating avatar","Reset avatar position and size","Live2D models","Each entry represents a .model3.json file. Textures, motions, expressions, and physics belong to the model and are not listed as separate characters.","Exit and stop all processes","Model options — expressions / variants","Stop expressions / restore default","Could not read model options","Hair, clothing, and accessories","Native Cubism parts","Show all native parts","Expression variants (.exp3.json)","Enabled","Disable all expression variants","Could not load model parts","Model animations","Could not read motions","Model components","Could not read JSON","Allow display over other apps, then tap Start again.","Could not start the floating avatar.","Grant storage access","Remove all adjustments for this model","No model has been loaded yet. Open the avatar once, then return here.","Tracking fine-tuning","Restore all settings","Invert direction","Wi-Fi debugging • touch gaze","Open / install Shizuku","Connect and start ADB capture","Stop ADB capture","Capture is off. No coordinates are being read.","Tilt the avatar with the head (roll)","Recenter when the face leaves the frame","Gaze follows where I touch the screen (optional ADB)","Enable persistent logs and diagnostics"};
+        String[] es = new String[] {"No se detectó la resolución de la cámara","Inicio","Avanzado","Iniciando avatar flotante","Restablecer posición y tamaño del avatar","Modelos Live2D","Cada entrada representa un archivo .model3.json. Las texturas, motions, expressions y physics pertenecen al modelo y no aparecen como personajes separados.","Salir y detener todos los procesos","Opciones del modelo — expresiones / variantes","Detener expresiones / volver al valor predeterminado","No se pudieron leer las opciones del modelo","Cabello, ropa y accesorios","Partes nativas de Cubism","Mostrar todas las partes nativas","Variantes por expresión (.exp3.json)","Activo","Desactivar todas las variantes por expresión","No se pudieron cargar las partes del modelo","Animaciones del modelo","No se pudieron leer las motions","Componentes del modelo","No se pudo leer el JSON","Permite mostrar sobre otras aplicaciones y vuelve a tocar Iniciar.","No se pudo iniciar el avatar flotante.","Conceder acceso al almacenamiento","Eliminar todos los ajustes de este modelo","Todavía no se ha cargado ningún modelo. Abre el avatar una vez y vuelve aquí.","Ajuste fino del seguimiento","Restaurar todos los ajustes","Invertir dirección","Depuración Wi-Fi • mirada táctil","Abrir / instalar Shizuku","Conectar e iniciar captura ADB","Detener captura ADB","La captura está desactivada. No se están leyendo coordenadas.","Inclinar el avatar junto con la cabeza (rotación lateral)","Recentrar cuando el rostro salga del encuadre","La mirada sigue dónde toco la pantalla (ADB opcional)","Activar el registro persistente de logs y diagnósticos"};
+        String[] fr = new String[] {"Résolution de la caméra non détectée","Accueil","Avancé","Démarrage de l’avatar flottant","Réinitialiser la position et la taille de l’avatar","Modèles Live2D","Chaque entrée représente un fichier .model3.json. Les textures, motions, expressions et physics appartiennent au modèle et ne sont pas affichés comme des personnages séparés.","Quitter et arrêter tous les processus","Options du modèle — expressions / variantes","Arrêter les expressions / rétablir les valeurs par défaut","Impossible de lire les options du modèle","Cheveux, vêtements et accessoires","Parties natives Cubism","Afficher toutes les parties natives","Variantes d’expression (.exp3.json)","Activé","Désactiver toutes les variantes d’expression","Impossible de charger les parties du modèle","Animations du modèle","Impossible de lire les motions","Composants du modèle","Impossible de lire le JSON","Autorisez l’affichage par-dessus les autres applications, puis appuyez à nouveau sur Démarrer.","Impossible de démarrer l’avatar flottant.","Autoriser l’accès au stockage","Supprimer tous les réglages de ce modèle","Aucun modèle n’a encore été chargé. Ouvrez l’avatar une fois, puis revenez ici.","Réglage fin du suivi","Restaurer tous les réglages","Inverser la direction","Débogage Wi-Fi • regard tactile","Ouvrir / installer Shizuku","Connecter et démarrer la capture ADB","Arrêter la capture ADB","Capture désactivée. Aucune coordonnée n’est lue.","Incliner l’avatar avec la tête (rotation latérale)","Recentrer lorsque le visage sort du cadre","Le regard suit l’endroit où je touche l’écran (ADB facultatif)","Activer l’enregistrement permanent des journaux et diagnostics"};
+        for (int i = 0; i < keys.length; i++) {
+            if (keys[i].equals(source)) {
+                if ("en".equals(lang)) return en[i];
+                if ("es".equals(lang)) return es[i];
+                if ("fr".equals(lang)) return fr[i];
+            }
+        }
+        return translateSettingsExtra(lang, source);
+    }
     /**
      * The 0.20 stable FaceTrack restore defaults to the selfie camera once.
      * Preserve all other user preferences; the facing can still be changed in settings.

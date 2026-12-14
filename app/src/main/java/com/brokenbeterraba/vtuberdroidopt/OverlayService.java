@@ -710,6 +710,9 @@ public final class OverlayService extends Service {
                 Intent complete = new Intent("com.brokenbeterraba.vtuberdroidopt.SHUTDOWN_COMPLETE");
                 complete.setPackage(getPackageName());
                 sendBroadcast(complete);
+                // Close the complete app process after releasing media and overlay resources.
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                        () -> android.os.Process.killProcess(android.os.Process.myPid()), 350L);
             }
             stopSelf();
             return START_NOT_STICKY;
@@ -2760,10 +2763,16 @@ public final class OverlayService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
+        Intent stop = new Intent(this, OverlayService.class);
+        stop.setAction(ACTION_EXIT);
+        PendingIntent stopPending = PendingIntent.getService(this, 17, stop,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return builder.setContentTitle("VtuberDroid Opt")
-                .setContentText("Live2D overlay ativo")
+                .setContentText(AppSettings.text(this, "Live2D overlay ativo"))
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentIntent(pending)
+                .addAction(android.R.drawable.ic_media_pause,
+                        AppSettings.text(this, "Parar"), stopPending)
                 .setOngoing(true)
                 .build();
     }

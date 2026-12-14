@@ -2,7 +2,7 @@ name: Android debug APK
 
 on:
   push:
-    branches: [main, 'feature/openvt-inspired-tracking-*', 'feature/face-track-stability-*', 'feature/camera-capture-lifecycle-*', 'feature/facetrack-rewrite-*', 'feature/facetrack-stable-restore-*']
+    branches: [main, 'release/alpha-0.1', 'feature/openvt-inspired-tracking-*', 'feature/face-track-stability-*', 'feature/camera-capture-lifecycle-*', 'feature/facetrack-rewrite-*', 'feature/facetrack-stable-restore-*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -100,3 +100,26 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/alpha-0.1'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified debug APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: VtuberDroid-Opt-debug
+          path: release-assets
+
+      - name: Publish Alpha 0.1 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0-alpha
+          target_commitish: ${{ github.sha }}
+          name: Alpha 0.1
+          body_path: CHANGELOG.md
+          prerelease: true
+          files: release-assets/app-debug.apk
