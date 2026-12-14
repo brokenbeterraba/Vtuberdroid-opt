@@ -1,8 +1,8 @@
 use std::{
     ffi::{CStr, c_char, c_void},
-    io::{self, Cursor, Read}
+    io::{self, Cursor, Read},
     fs,
-    collections::{BTreeMap, HashSet, hash_map::DefaultHasher}
+    collections::{BTreeMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     ptr::NonNull,
