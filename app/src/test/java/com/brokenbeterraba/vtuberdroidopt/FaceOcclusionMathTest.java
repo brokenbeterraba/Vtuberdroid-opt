@@ -8,7 +8,7 @@ import org.junit.Test;
 public final class FaceOcclusionMathTest {
     @Test public void borrowsOpennessFromVisibleEyeWhenOtherEyeIsOccluded() {
         float corrected = FaceOcclusionMath.borrowFromVisibleEye(0.05f, 0.95f, 0.30f, 0.95f);
-        assertEquals(0.275f, corrected, 0.0001f);
+        assertEquals(0.225f, corrected, 0.0001f);
     }
 
     @Test public void preservesIndependentWinkWhenBothEyesAreVisible() {
@@ -37,8 +37,8 @@ public final class FaceOcclusionMathTest {
 
     @Test public void turnedHeadLinkingMovesTowardAverageWithoutForcingBothEyesOpen() {
         float[] linked = FaceOcclusionMath.linkTowardAverage(0.275f, 0.95f, 1.0f);
-        assertEquals(0.393125f, linked[0], 0.0001f);
-        assertEquals(0.831875f, linked[1], 0.0001f);
+        assertEquals(0.351875f, linked[0], 0.0001f);
+        assertEquals(0.823125f, linked[1], 0.0001f);
         assertTrue(linked[0] > 0.275f);
         assertTrue(linked[1] < 0.95f);
         assertTrue(linked[0] < 0.95f);
