@@ -4,6 +4,8 @@ All notable user-facing changes are documented here.
 
 ## [Alpha 0.1] — 2026-12-14
 
+Release packaging is automated from this verified release branch; the APK is attached to the GitHub pre-release.
+
 ### Added
 - Floating Live2D avatar and local camera-based FaceTrack pipeline.
 - Battery saver, performance, and quality tracking profiles.
