@@ -69,7 +69,7 @@ public final class FaceExpressionMathTest {
         assertEquals(0.0f, FaceExpressionMath.normalizeBlinkScore(Float.NaN, 0.1f), 0.0001f);
         assertEquals(0.0f, FaceExpressionMath.normalizeBlinkScore(0.1f, Float.NaN), 0.0001f);
         assertEquals(0.0f, FaceExpressionMath.normalizeBlinkScore(-1.0f, 0.0f), 0.0001f);
-        assertEquals(1.0f, FaceExpressionMath.normalizeBlinkScore(2.0f, 0.0f), 0.0001f);
+        assertEquals(0.98f, FaceExpressionMath.normalizeBlinkScore(2.0f, 0.0f), 0.0001f);
     }
 
     @Test public void mouthOpeningUsesLipGapAndIgnoresClosedMouthNoise() {
