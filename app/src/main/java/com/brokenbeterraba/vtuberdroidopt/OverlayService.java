@@ -1455,16 +1455,35 @@ public final class OverlayService extends Service {
                     }
                 }
                 if (normalVideoSizes.isEmpty()) {
-                    // No stream fits the requested inference budget. Use the
-                    // smallest available stream rather than opening a multi-megapixel one.
+                    // No stream fits the inference budget. Use the smallest available
+                    // stream rather than opening a multi-megapixel camera output.
                     chosen = Collections.min(supportedSizes,
                             Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight()));
                 } else {
-                    chosen = Collections.max(normalVideoSizes,
-                            Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight()));
+                    // Automatic mode adapts to low-memory phones: 480x360 has 44%
+                    // fewer pixels than 640x480, reducing MediaPipe CPU work while
+                    // retaining enough facial detail for head pose and expressions.
+                    android.app.ActivityManager activityManager =
+                            (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+                    boolean lowMemoryDevice = activityManager != null
+                            && (activityManager.isLowRamDevice() || activityManager.getMemoryClass() <= 256);
+                    final int autoWidth = lowMemoryDevice ? 480 : 640;
+                    final int autoHeight = lowMemoryDevice ? 360 : 480;
+                    final double autoAspect = (double) autoWidth / autoHeight;
+                    final double autoArea = (double) autoWidth * autoHeight;
+                    chosen = Collections.min(normalVideoSizes, Comparator.comparingDouble(size -> {
+                        double aspectDifference = Math.abs((double) size.getWidth()
+                                / Math.max(1, size.getHeight()) - autoAspect);
+                        double areaRatio = (double) size.getWidth() * size.getHeight() / autoArea;
+                        return Math.abs(Math.log(Math.max(0.01, areaRatio))) * 0.65
+                                + aspectDifference * 0.80;
+                    }));
+                    VtuberLog.i("Camera", "Automatic FaceTrack input target="
+                            + autoWidth + "x" + autoHeight
+                            + " (lowMemory=" + lowMemoryDevice + ")");
                 }
-                VtuberLog.i("Camera", "Original profile selected a stream within the 640x480 FaceTrack budget from "
-                        + supportedSizes.size() + " supported YUV sizes");
+                VtuberLog.i("Camera", "Automatic profile selected " + chosen.getWidth() + "x"
+                        + chosen.getHeight() + " from " + supportedSizes.size() + " supported YUV sizes");
             } else {
                 final double targetAspect = (double) wantedWidth / wantedHeight;
                 final double targetArea = (double) wantedWidth * wantedHeight;
