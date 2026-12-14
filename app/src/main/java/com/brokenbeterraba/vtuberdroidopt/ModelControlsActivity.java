@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -58,6 +59,8 @@ public final class ModelControlsActivity extends Activity {
     private final List<String> partIds = new ArrayList<>();
     private final List<ParameterInfo> parameters = new ArrayList<>();
     private final Map<String, String> displayNames = new HashMap<>();
+    private final Map<String, String> parameterGroupIds = new HashMap<>();
+    private final Map<String, String> groupNames = new HashMap<>();
     private final OverrideFile overrides = new OverrideFile();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable saveTask = this::persist;
@@ -188,13 +191,34 @@ public final class ModelControlsActivity extends Activity {
         }
         if (totalParts > shownParts) addHeader("Mostrando " + shownParts + " de " + totalParts + " partes; refine a busca.");
 
-        int shownParams = 0;
-        int totalParams = 0;
-        addHeader("Parâmetros");
+        Map<String, List<ParameterInfo>> groupedParameters = new LinkedHashMap<>();
+        List<ParameterInfo> ungroupedParameters = new ArrayList<>();
         for (ParameterInfo info : parameters) {
             if (!matches(info.id) || info.max <= info.min) continue;
-            totalParams++;
-            if (shownParams < MAX_ROWS_PER_GROUP) {
+            String groupId = parameterGroupIds.get(info.id);
+            if (groupId == null || groupId.isEmpty()) {
+                ungroupedParameters.add(info);
+            } else {
+                groupedParameters.computeIfAbsent(groupId, ignored -> new ArrayList<>()).add(info);
+            }
+        }
+        int shownParams = 0;
+        int totalParams = ungroupedParameters.size();
+        for (List<ParameterInfo> group : groupedParameters.values()) totalParams += group.size();
+        if (groupedParameters.isEmpty()) addHeader("Parâmetros");
+        for (Map.Entry<String, List<ParameterInfo>> entry : groupedParameters.entrySet()) {
+            String groupName = groupNames.get(entry.getKey());
+            addHeader(groupName == null || groupName.isEmpty() ? entry.getKey() : groupName);
+            for (ParameterInfo info : entry.getValue()) {
+                if (shownParams >= MAX_ROWS_PER_GROUP) break;
+                addParameterRow(info);
+                shownParams++;
+            }
+        }
+        if (!ungroupedParameters.isEmpty()) {
+            addHeader(groupedParameters.isEmpty() ? "Parâmetros" : "Outros parâmetros");
+            for (ParameterInfo info : ungroupedParameters) {
+                if (shownParams >= MAX_ROWS_PER_GROUP) break;
                 addParameterRow(info);
                 shownParams++;
             }
@@ -206,8 +230,11 @@ public final class ModelControlsActivity extends Activity {
         if (filter.isEmpty()) return true;
         String technicalId = id.toLowerCase(Locale.ROOT);
         String displayName = displayNames.get(id);
+        String groupId = parameterGroupIds.get(id);
+        String groupName = groupId == null ? null : groupNames.get(groupId);
         return technicalId.contains(filter)
-                || (displayName != null && displayName.toLowerCase(Locale.ROOT).contains(filter));
+                || (displayName != null && displayName.toLowerCase(Locale.ROOT).contains(filter))
+                || (groupName != null && groupName.toLowerCase(Locale.ROOT).contains(filter));
     }
 
     private String displayName(String id) {
@@ -236,9 +263,32 @@ public final class ModelControlsActivity extends Activity {
             if (!displayFile.getPath().startsWith(root) || !displayFile.isFile()) return;
             JSONObject metadata = new JSONObject(readText(displayFile));
             addDisplayNames(metadata.optJSONArray("Parts"));
-            addDisplayNames(metadata.optJSONArray("Parameters"));
+            JSONArray groups = metadata.optJSONArray("ParameterGroups");
+            if (groups != null) {
+                for (int i = 0; i < groups.length(); i++) {
+                    JSONObject group = groups.optJSONObject(i);
+                    if (group == null) continue;
+                    String id = group.optString("Id", "");
+                    String name = group.optString("Name", "");
+                    if (!id.isEmpty() && !name.isEmpty()) groupNames.put(id, name);
+                }
+            }
+            addParameterDisplayInfo(metadata.optJSONArray("Parameters"));
         } catch (Exception error) {
             Log.i(TAG, "DisplayInfo unavailable; showing Cubism IDs", error);
+        }
+    }
+
+    private void addParameterDisplayInfo(JSONArray entries) {
+        if (entries == null) return;
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject item = entries.optJSONObject(i);
+            if (item == null) continue;
+            String id = item.optString("Id", "");
+            String name = item.optString("Name", "");
+            String groupId = item.optString("GroupId", "");
+            if (!id.isEmpty() && !name.isEmpty()) displayNames.put(id, name);
+            if (!id.isEmpty() && !groupId.isEmpty()) parameterGroupIds.put(id, groupId);
         }
     }
 
