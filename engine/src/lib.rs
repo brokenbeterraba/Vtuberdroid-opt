@@ -485,8 +485,8 @@ impl Engine {
             &["ParamAngleZ", "AngleZ", "HeadAngleZ", "ParamHeadAngleZ", "ParamHeadZ", "HeadZ", "HeadRoll"],
             &["ParamEyeBallX", "EyeBallX", "EyeX", "ParamEyeX"],
             &["ParamEyeBallY", "EyeBallY", "EyeY", "ParamEyeY"],
-            &["ParamEyeLOpen", "EyeLOpen", "EyeLeftOpen", "ParamEyeLeftOpen"],
-            &["ParamEyeROpen", "EyeROpen", "EyeRightOpen", "ParamEyeRightOpen"],
+            &["ParamEyeLOpen", "EyeLOpen", "EyeLeftOpen", "ParamEyeLeftOpen", "ParamEyeLOpen", "EyeLOpen", "LeftEyeOpen", "EyeOpenLeft", "ParamEyeOpenL"],
+            &["ParamEyeROpen", "EyeROpen", "EyeRightOpen", "ParamEyeRightOpen", "ParamEyeROpen", "EyeROpen", "RightEyeOpen", "EyeOpenRight", "ParamEyeOpenR"],
             &["ParamMouthOpenY", "MouthOpenY", "MouthOpen", "ParamMouthOpen"],
             &["ParamMouthForm", "MouthForm"],
             &["ParamBrowLY", "BrowLY", "BrowLeftY"],
@@ -515,12 +515,18 @@ impl Engine {
                 None => info!("[Physics] Model has no {}; generic body inertia will skip this axis", id),
             }
         }
-        for (id, index) in face_parameter_ids.iter().zip(face_parameter_indices.iter()) {
-            match index {
-                Some(position) => info!("[FaceTrack] Cubism parameter {} mapped to index {}", id, position),
-                None => warn!("[FaceTrack] Model does not expose {}; that tracking channel will be unavailable", id),
-            }
-        }
+        let mapped_face_parameters = face_parameter_indices.iter().filter(|index| index.is_some()).count();
+        let missing_face_parameters = face_parameter_ids.iter()
+            .zip(face_parameter_indices.iter())
+            .filter_map(|(id, index)| if index.is_none() { Some(*id) } else { None })
+            .collect::<Vec<_>>();
+        let missing_summary = if missing_face_parameters.is_empty() {
+            String::from("none")
+        } else {
+            missing_face_parameters.join(", ")
+        };
+        info!("[FaceTrack] Cubism face mapping: {}/{} channels mapped; unavailable={}",
+            mapped_face_parameters, face_parameter_ids.len(), missing_summary);
         let transform = fit_model_matrix(runtime.meshes(), width.max(1), height.max(1))
             .ok_or_else(|| "model contains no drawable geometry".to_string())?;
 
