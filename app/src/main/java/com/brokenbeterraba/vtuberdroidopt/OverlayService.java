@@ -1408,18 +1408,16 @@ public final class OverlayService extends Service {
                 // only add bandwidth and CPU conversion cost.
                 java.util.ArrayList<Size> normalVideoSizes = new java.util.ArrayList<>();
                 for (Size candidate : supportedSizes) {
-                    double ratio = (double) candidate.getWidth() / Math.max(1, candidate.getHeight());
-                    long area = (long) candidate.getWidth() * candidate.getHeight();
+                    double ratio = (double) Math.max(candidate.getWidth(), candidate.getHeight())
+                            / Math.max(1, Math.min(candidate.getWidth(), candidate.getHeight()));
                     if (ratio >= 1.25 && ratio <= 2.0
-                            && candidate.getWidth() <= CameraSizeMath.MAX_WIDTH
-                            && candidate.getHeight() <= CameraSizeMath.MAX_HEIGHT) {
+                            && CameraSizeMath.isWithinSourceLimit(candidate.getWidth(), candidate.getHeight())) {
                         normalVideoSizes.add(candidate);
                     }
                 }
                 if (normalVideoSizes.isEmpty()) {
                     for (Size candidate : supportedSizes) {
-                        if (candidate.getWidth() <= CameraSizeMath.MAX_WIDTH
-                                && candidate.getHeight() <= CameraSizeMath.MAX_HEIGHT) {
+                        if (CameraSizeMath.isWithinSourceLimit(candidate.getWidth(), candidate.getHeight())) {
                             normalVideoSizes.add(candidate);
                         }
                     }
@@ -1438,13 +1436,29 @@ public final class OverlayService extends Service {
             } else {
                 final double targetAspect = (double) wantedWidth / wantedHeight;
                 final double targetArea = (double) wantedWidth * wantedHeight;
-                chosen = Collections.min(supportedSizes, Comparator.comparingDouble(size -> {
-                    double aspectDifference = Math.abs((double) size.getWidth()
-                            / Math.max(1, size.getHeight()) - targetAspect);
-                    double areaRatio = (double) size.getWidth() * size.getHeight() / targetArea;
-                    double areaPenalty = Math.abs(Math.log(Math.max(0.01, areaRatio)));
-                    return areaPenalty * 0.65 + aspectDifference * 0.80;
-                }));
+                java.util.ArrayList<Size> withinInferenceBudget = new java.util.ArrayList<>();
+                for (Size candidate : supportedSizes) {
+                    if (CameraSizeMath.isWithinSourceLimit(candidate.getWidth(), candidate.getHeight())) {
+                        withinInferenceBudget.add(candidate);
+                    }
+                }
+                if (withinInferenceBudget.isEmpty()) {
+                    // No camera output fits the inference budget. Minimize source
+                    // bandwidth and let the bounded converter resize it once.
+                    chosen = Collections.min(supportedSizes,
+                            Comparator.comparingLong(size -> (long) size.getWidth() * size.getHeight()));
+                    VtuberLog.w("Camera", "No YUV camera output fits the 640x480 FaceTrack source budget; selected the smallest available stream");
+                } else {
+                    // Filter first, score second: an exact-aspect 720p stream must
+                    // never beat a slightly different 480p stream on quality.
+                    chosen = Collections.min(withinInferenceBudget, Comparator.comparingDouble(size -> {
+                        double aspectDifference = Math.abs((double) size.getWidth()
+                                / Math.max(1, size.getHeight()) - targetAspect);
+                        double areaRatio = (double) size.getWidth() * size.getHeight() / targetArea;
+                        double areaPenalty = Math.abs(Math.log(Math.max(0.01, areaRatio)));
+                        return areaPenalty * 0.65 + aspectDifference * 0.80;
+                    }));
+                }
             }
             Integer sensor = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
             cameraSensorOrientation = sensor == null ? 0 : sensor;

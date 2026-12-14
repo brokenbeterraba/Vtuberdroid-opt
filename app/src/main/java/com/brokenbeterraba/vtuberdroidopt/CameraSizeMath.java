@@ -7,6 +7,15 @@ final class CameraSizeMath {
 
     private CameraSizeMath() { }
 
+    /** Camera2 may report a portrait-oriented output (for example 480x640).
+     * Accept it when its long side fits 640 and its short side fits 480.
+     */
+    static boolean isWithinSourceLimit(int width, int height) {
+        return width > 0 && height > 0
+                && Math.max(width, height) <= MAX_WIDTH
+                && Math.min(width, height) <= MAX_HEIGHT;
+    }
+
     static int[] fitWithinTrackingLimit(int width, int height) {
         if (width <= 0 || height <= 0) return new int[]{MAX_WIDTH, MAX_HEIGHT};
         double scale = Math.min(1.0, Math.min(

@@ -1,6 +1,7 @@
 package com.brokenbeterraba.vtuberdroidopt;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
@@ -14,6 +15,14 @@ public final class CameraSizeMathTest {
         assertSize(640, 480, CameraSizeMath.fitWithinTrackingLimit(1920, 1440));
         assertSize(640, 360, CameraSizeMath.fitWithinTrackingLimit(3840, 2160));
         assertSize(640, 360, CameraSizeMath.fitWithinTrackingLimit(1280, 720));
+    }
+
+    @Test public void sourceLimitAcceptsPortraitAndLandscapeWithoutLargeFrames() {
+        assertTrue(CameraSizeMath.isWithinSourceLimit(640, 480));
+        assertTrue(CameraSizeMath.isWithinSourceLimit(480, 640));
+        assertTrue(CameraSizeMath.isWithinSourceLimit(320, 240));
+        assertFalse(CameraSizeMath.isWithinSourceLimit(1280, 720));
+        assertFalse(CameraSizeMath.isWithinSourceLimit(720, 1280));
     }
 
     @Test public void doesNotUpscaleSmallOrExtremeAspectCameraStreams() {

@@ -59,8 +59,7 @@ public final class CameraResolutionDetector {
                     smallestConventionalArea = area;
                     smallestConventional = size;
                 }
-                if (size.getWidth() <= CameraSizeMath.MAX_WIDTH
-                        && size.getHeight() <= CameraSizeMath.MAX_HEIGHT
+                if (CameraSizeMath.isWithinSourceLimit(size.getWidth(), size.getHeight())
                         && area > bestArea) {
                     bestArea = area;
                     bestWithinBudget = size;
