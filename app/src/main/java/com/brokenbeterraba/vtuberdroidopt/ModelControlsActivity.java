@@ -25,8 +25,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Lists the parts and parameters of the last model the engine loaded and lets
@@ -55,6 +57,7 @@ public final class ModelControlsActivity extends Activity {
 
     private final List<String> partIds = new ArrayList<>();
     private final List<ParameterInfo> parameters = new ArrayList<>();
+    private final Map<String, String> displayNames = new HashMap<>();
     private final OverrideFile overrides = new OverrideFile();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable saveTask = this::persist;
@@ -135,6 +138,7 @@ public final class ModelControlsActivity extends Activity {
             JSONObject json = new JSONObject(readText(info));
             modelKey = json.optString("model_key", "");
             modelName = json.optString("model", "");
+            loadDisplayNames();
             JSONArray parts = json.optJSONArray("parts");
             if (parts != null) {
                 for (int i = 0; i < parts.length(); i++) partIds.add(parts.getString(i));
@@ -199,7 +203,54 @@ public final class ModelControlsActivity extends Activity {
     }
 
     private boolean matches(String id) {
-        return filter.isEmpty() || id.toLowerCase(Locale.ROOT).contains(filter);
+        if (filter.isEmpty()) return true;
+        String technicalId = id.toLowerCase(Locale.ROOT);
+        String displayName = displayNames.get(id);
+        return technicalId.contains(filter)
+                || (displayName != null && displayName.toLowerCase(Locale.ROOT).contains(filter));
+    }
+
+    private String displayName(String id) {
+        String name = displayNames.get(id);
+        return name == null || name.trim().isEmpty() ? id : name + "  [" + id + "]";
+    }
+
+    /**
+     * Cubism's optional DisplayInfo file carries artist-facing names for parts
+     * and parameters. Keep raw IDs as a fallback because some models omit it.
+     */
+    private void loadDisplayNames() {
+        displayNames.clear();
+        try {
+            File modelFile = new File(modelName).getCanonicalFile();
+            if (!modelFile.isFile()) return;
+            JSONObject modelJson = new JSONObject(readText(modelFile));
+            JSONObject refs = modelJson.optJSONObject("FileReferences");
+            if (refs == null) return;
+            String displayInfo = refs.optString("DisplayInfo", "");
+            if (displayInfo.isEmpty()) return;
+            File modelDirectory = modelFile.getParentFile();
+            if (modelDirectory == null) return;
+            String root = modelDirectory.getCanonicalPath() + File.separator;
+            File displayFile = new File(modelDirectory, displayInfo).getCanonicalFile();
+            if (!displayFile.getPath().startsWith(root) || !displayFile.isFile()) return;
+            JSONObject metadata = new JSONObject(readText(displayFile));
+            addDisplayNames(metadata.optJSONArray("Parts"));
+            addDisplayNames(metadata.optJSONArray("Parameters"));
+        } catch (Exception error) {
+            Log.i(TAG, "DisplayInfo unavailable; showing Cubism IDs", error);
+        }
+    }
+
+    private void addDisplayNames(JSONArray entries) {
+        if (entries == null) return;
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject item = entries.optJSONObject(i);
+            if (item == null) continue;
+            String id = item.optString("Id", "");
+            String name = item.optString("Name", "");
+            if (!id.isEmpty() && !name.isEmpty()) displayNames.put(id, name);
+        }
     }
 
     private void addHeader(String text) {
@@ -219,11 +270,11 @@ public final class ModelControlsActivity extends Activity {
         bar.setMax(100);
         bar.setProgress(Math.round((saved != null ? saved : 1f) * 100f));
         box.setChecked(saved != null);
-        box.setText(partLabel(id, saved != null, bar.getProgress()));
+        box.setText(partLabel(displayName(id), saved != null, bar.getProgress()));
         Runnable apply = () -> {
             boolean on = box.isChecked();
             float value = bar.getProgress() / 100f;
-            box.setText(partLabel(id, on, bar.getProgress()));
+            box.setText(partLabel(displayName(id), on, bar.getProgress()));
             if (on) overrides.parts.put(id, value); else overrides.parts.remove(id);
             EngineTuning.setPartOpacity(id, value, on);
             scheduleSave();
@@ -237,8 +288,8 @@ public final class ModelControlsActivity extends Activity {
         list.addView(bar);
     }
 
-    private static String partLabel(String id, boolean on, int percent) {
-        return on ? id + "  (" + percent + "%)" : id;
+    private static String partLabel(String label, boolean on, int percent) {
+        return on ? label + "  (" + percent + "%)" : label;
     }
 
     private void addParameterRow(ParameterInfo info) {
@@ -269,8 +320,9 @@ public final class ModelControlsActivity extends Activity {
     }
 
     private static String parameterLabel(ParameterInfo info, boolean on, float value) {
-        return on ? info.id + String.format(Locale.US, "  (%.2f)", value)
-                : info.id + String.format(Locale.US, "  [%.2f … %.2f]", info.min, info.max);
+        String label = info.id;
+        return on ? label + String.format(Locale.US, "  (%.2f)", value)
+                : label + String.format(Locale.US, "  [%.2f … %.2f]", info.min, info.max);
     }
 
     private static int toProgress(ParameterInfo info, float value) {
