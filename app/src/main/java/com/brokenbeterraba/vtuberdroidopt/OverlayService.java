@@ -2194,14 +2194,16 @@ public final class OverlayService extends Service {
                 leftEyeOpen, rightEyeOpen, leftEyeVisibility, rightEyeVisibility);
         leftEyeOpen = correctedEyes[0];
         rightEyeOpen = correctedEyes[1];
-        // Preserve independent winks when facing forward. When the head turns
-        // and one eyelid becomes occluded, borrow the more reliable open eye.
+        // Preserve independent winks by default. When optional turned-head
+        // linking is enabled, converge only partway toward the average instead
+        // of forcing both eyelids to the most-open score.
         if (AppSettings.linkBlinkWhenTurned(this)) {
             float linkStart = AppSettings.blinkLinkAngle(this);
             float linkAmount = clamp((Math.abs(yaw) - linkStart) / 18.0f, 0.0f, 1.0f);
-            float visibleEyeOpen = Math.max(leftEyeOpen, rightEyeOpen);
-            leftEyeOpen += (visibleEyeOpen - leftEyeOpen) * linkAmount;
-            rightEyeOpen += (visibleEyeOpen - rightEyeOpen) * linkAmount;
+            float[] linkedEyes = FaceOcclusionMath.linkTowardAverage(
+                    leftEyeOpen, rightEyeOpen, linkAmount);
+            leftEyeOpen = linkedEyes[0];
+            rightEyeOpen = linkedEyes[1];
         }
         // A zero value leaves the model's natural eye openness untouched.
         int maxEyeOpenPercent = AppSettings.maxEyeOpen(this);
