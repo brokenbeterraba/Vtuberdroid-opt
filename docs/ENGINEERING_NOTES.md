@@ -1,86 +1,63 @@
-# Engineering notes — OpenGL ES overlay and diagnostics
+# Engineering notes — Alpha 0.1
 
-Last updated: 2026-12-12
+Last updated: 2026-12-13
 
-## Components used
+## Scope
 
-- Native Android widgets: Button, Switch, SeekBar and TextView. No Flutter, Compose, Unity or WebView.
-- Android WindowManager application overlay containing a transparent SurfaceView.
-- C++ JNI bridge obtains an ANativeWindow from SurfaceView and calls the Rust engine.
-- Rust engine uses Mocari 0.4.3 (MIT, pinned in engine/Cargo.toml) for Cubism-compatible model parsing, meshes, motions, expressions, pose and Physics3 evaluation.
-- Mocari's wgpu renderer is used with the **GL backend only** on Android. The engine explicitly requests `wgpu::Backends::GL`; it does not request or initialize Vulkan. On Android this backend uses OpenGL ES through the platform EGL implementation.
-- wgpu surface is configured with the available alpha mode; each frame is cleared to transparent before the Live2D renderer draws the model.
-- Model textures are decoded through a serial, memory-limited AssetSource. PNG inputs are accepted up to 4096 px; output side and decoded RGBA memory budget are configurable in Advanced Settings (defaults: 4096 px and 256 MiB).
-- The render loop advances Mocari motion, expression, eye-blink, breath and LipSync controllers explicitly, then applies FaceTrack, fixed-step Physics3 and pose in order. The first available motion is used as the idle/fallback motion.
-- AudioRecord: 16 kHz, mono, PCM 16-bit; normalized RMS level is sent to LipSync.
-- Camera2: front/back selection, configurable YUV_420_888 resolution and target FPS, ImageReader maxImages=2, acquireLatestImage(). Actual resolution/FPS are chosen from device-advertised capabilities.
-- MediaPipe Face Landmarker: on-device video mode, facial landmarks, blendshape coefficients and facial transformation matrix, one inference task in flight, input bitmap released on completion. Head Euler angles are baseline-relative; blendshapes and eye geometry drive Cubism parameters.
-- The render loop has a configurable 10–60 FPS cap (default 30 FPS), while model physics runs at an independent configurable 10–60 fixed-step FPS (default 30 FPS). Physics catches up to six simulation steps per rendered frame so 60 FPS physics remains reachable at the minimum 10 FPS render setting. Camera FPS ranges prefer an exact fixed range when the device advertises one.
-- Fourteen face parameters, a tracking-enabled flag and smoothing cross JNI as scalar values. Rust applies them on the render thread, with configurable exponential smoothing, so camera image buffers never enter the GPU renderer.
-- Recalibration profiles: fixed, every 2/5/10 seconds, or after face loss. The checkbox controls recentering after face loss. Advanced sliders adjust head, blink and mouth sensitivity.
-- The model library scans only model3 JSON entry points; referenced textures/motions/physics remain sidecar assets.
+This document records implementation details verified in the current source tree. It does not claim that every feature works on every handset.
 
-## Native engine loading / SONAME
+## Runtime components
 
-- The previous device log proved that `libvtuberdroid_bridge.so` tried to load the Rust engine from the GitHub runner's absolute build path. The floating window and Camera2 worked, but `System.loadLibrary("vtuberdroid_bridge")` failed before JNI or model loading; therefore the blank overlay was not a model-rendering or alpha-composition failure in that test.
-- The Rust engine build now receives `-Wl,-soname,libvtuberdroid_engine.so`; CMake declares the same `IMPORTED_SONAME` for its imported shared library.
-- Java loads `vtuberdroid_engine` first and then `vtuberdroid_bridge`.
-- CI verifies the engine SONAME, checks that the bridge DT_NEEDED entry is the basename `libvtuberdroid_engine.so`, checks that both libraries are present in the APK under `lib/arm64-v8a/`, and rejects runner absolute paths in the bridge dynamic section.
-- Overlay creation is refused with an explicit message if either native library cannot load, rather than showing a blank floating window.
+- Native Android Java UI and services.
+- Android `WindowManager` overlay containing a `SurfaceView`.
+- Camera2 and `ImageReader` for camera frames.
+- MediaPipe Tasks Vision Face Landmarker 1.2.3 for on-device facial inference.
+- C++ JNI bridge in `app/src/main/cpp/native_engine_jni.cpp`.
+- Rust engine in `engine/src/lib.rs`, using Mocari 0.4.3 at pinned git revision `5037e7182c66f3717deedc81f0202c759110218c`.
+- wgpu 30 with the GL backend explicitly requested. No Vulkan backend is selected.
+- Shizuku API/provider 13.1.5 are dependencies; the touch-input integration is experimental and requires rework/validation.
 
-## Crash diagnostics
+## Android and ABI
 
-Persistent logs are written to:
+- `minSdk 28` (Android 9), `targetSdk 29`, `compileSdk 35`.
+- Only `arm64-v8a` is packaged.
+- Android 5.x compatibility is not implemented or verified. Do not describe API 21 as supported.
+- The goal of testing on 2 GB RAM and quad-core devices is a project target, not a measured guarantee.
 
-- `/storage/emulated/0/vtuberdroid/logs/latest.log`
-- `/storage/emulated/0/vtuberdroid/logs/session-YYYYMMDD-HHMMSS.log`
-- `/storage/emulated/0/vtuberdroid/logs/logcat-latest.txt`
+## FaceTrack source and data path
 
-If the shared folder is temporarily inaccessible, the logger falls back to the app's external-files directory, then internal app files. After storage permission is granted, the logger retries the shared directory.
+The app uses Google MediaPipe Tasks Vision Face Landmarker. Gradle downloads the official task model from Google Cloud Storage during `preBuild` and checks the expected byte size and SHA-256 before packaging. Inference is local to the device.
 
-The main screen has a “Salvar diagnóstico / logs” button. It snapshots recent `main` and `crash` logcat buffers. Startup also captures the previous logcat buffer. A Java uncaught-exception handler appends stack traces. Native Rust and JNI diagnostics are emitted to logcat; the next app launch captures the crash buffer because Java cannot intercept a native SIGSEGV.
+Camera2 delivers YUV frames through ImageReader. The service copies a frame for inference and releases the camera image; camera and face-inference work are handled on separate serialized workers. The Face Landmarker returns facial landmarks, blendshape categories and a facial transformation matrix. Java converts those outputs into head, gaze, eyelid, mouth and expression values and passes scalar values to Rust through JNI.
 
-Important: Android tombstones may contain additional native crash details that an ordinary app cannot read. The logcat snapshot is the app-accessible record, not a guarantee that every tombstone is copied.
+The inference mesh remains 478 points. A setting that limits diagnostic-preview points does not reduce MediaPipe's internal inference work. FaceTrack uses a neutral reference calibration at the beginning of a camera session. Cubism response depends on the parameter IDs supported by each model.
 
-## Lifecycle hardening
+## Live2D-compatible engine source
 
-- Camera session callbacks use a generation token and capture local references to their own HandlerThread and ImageReader. Late callbacks are ignored after stop/restart; callbacks and image acquisition are guarded and logged.
-- Render sessions use an atomic generation counter. A stopped renderer cannot be accidentally revived by a new session setting a process-wide boolean back to true.
-- JNI loading is performed inside service creation and failures are logged, rather than failing in a static class initializer before the diagnostics logger is ready.
-- Renderer startup, ANativeWindow size, surface lifecycle, adapter choice, surface alpha capabilities, camera callbacks and shutdown are logged.
+The Rust engine uses the third-party open-source Mocari project, pinned in `engine/Cargo.toml` to commit `5037e7182c66f3717deedc81f0202c759110218c`. The dependency declaration identifies MIT licensing. This is not the official Live2D Cubism SDK.
 
-These are code-level race-condition fixes, not proof of the handset-specific crash's original cause. The device log from the next reproduction is still required to confirm whether the remaining issue is EGL/driver, window composition, camera service, or model-specific data.
+Mocari loads the model3 entry point and referenced assets and supplies runtime components for model animation, motions, expressions, eye blink, breath, lip sync and Physics3. The first Idle motion is preferred; otherwise the first available motion may be selected. Listed expressions are not automatically enabled as a default.
 
-## OpenGL ES and device requirements
+The engine renders through wgpu 30 configured with `wgpu::Backends::GL`. The Android NDK window is passed through JNI. Alpha composition depends on surface/driver capabilities; the engine logs the alpha modes it can use.
 
-- wgpu 30 GL backend is requested exclusively. Android GL support is best-effort and needs a compatible OpenGL ES 3.0+ driver; a device without Vulkan can still use this path.
-- Android API 28 (Android 9) is the app minimum and the native engine is compiled for arm64-v8a only.
-- If the EGL/GL driver fails to expose a compatible adapter or a transparent surface, the engine logs the adapter/surface error and stops the renderer. It does not silently switch to Vulkan.
-- Physical-device verification is required for the actual GPU/driver and transparent overlay composition.
+## Texture memory controls
 
-## Model folder
+The Rust `MobileAssets` implementation serializes PNG decoding, validates source dimensions, resizes textures exceeding the configured maximum side and optionally caches resized outputs. The texture budget is only a budget for decoded model textures; it is not a total-process RAM cap. Camera, MediaPipe, Java, model runtime, GPU and Android system memory are additional costs.
 
-The model root is:
+## Camera, frame rates and audio
 
-`/storage/emulated/0/vtuberdroid/`
+Camera resolution and FPS are negotiated against the sizes/ranges advertised by Camera2. Render FPS and physics FPS are configured separately. Physics uses a fixed-step accumulator with a cap on catch-up steps.
 
-A model3 JSON file is the library entry point. Mocari resolves the referenced MOC3, PNG textures, physics, pose, motion and expression files relative to the JSON file. Keep the original model folder structure intact. Models are not bundled with the app.
+Microphone lip sync uses AudioRecord mono PCM at 16 kHz and an RMS amplitude value. It is volume-based rather than phoneme recognition, and the model must expose compatible mouth parameters.
 
-## Known gaps
+## Shizuku status
 
-- Optional touch-to-look is implemented as a separate input source. When enabled, it replaces only gaze coordinates; head pose, eyelids, mouth and expressions continue to use FaceTrack.
-- Live expression and motion selection are exposed through the model context menu. Automatic tap hit-area motion triggering is not implemented.
-- LipSync uses RMS level and depends on the model exposing compatible mouth parameters.
-- Only arm64-v8a is packaged. No Vulkan fallback is included by design.
-- A successful CI build verifies compilation and packaging, not runtime behavior on every Android GPU.
+The repository contains Shizuku API/provider dependencies, a UserService and AIDL callback path for optional touch-event reading. It is not considered production-ready in Alpha 0.1 and must be reworked and tested across Android versions/manufacturers. Do not advertise it as stable support.
 
-## Licenses and dependencies
+## Diagnostics
 
-- Mocari is MIT-licensed and pinned by git revision in engine/Cargo.toml.
-- wgpu 30, raw-window-handle 0.6, pollster 0.4, image 0.25, log and android_logger are Rust dependencies.
-- Android Camera2, AudioRecord, SurfaceView, WindowManager and native widgets are Android framework APIs. MediaPipe Tasks Vision Face Landmarker is used for on-device facial tracking.
-- VTube Studio is not copied or linked; the official Cubism Core binary is not included.
+The app writes persistent logs and can capture Android logcat buffers. Periodic diagnostics include PSS, native/Java heap, CPU, thread count, camera/inference FPS and dropped-frame information. These measurements should be collected on target devices before making performance claims.
 
-## Removal rule
+## Build verification
 
-When a dependency or feature is removed, delete its entry from this file in the same commit. Record candidates as investigations until integration is verified.
+The Android Actions workflow runs Rust library tests, builds the Rust cdylib for arm64-v8a, runs Android unit tests, assembles the APK and checks the native library SONAME/DT_NEEDED relationship. CI success proves build/package checks, not runtime performance or compatibility on all hardware.
