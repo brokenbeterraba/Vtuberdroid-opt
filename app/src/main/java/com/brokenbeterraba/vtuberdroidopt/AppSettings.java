@@ -215,8 +215,10 @@ public final class AppSettings {
                     .putString(PHYSICS_FPS, "60")
                     .putInt(MAX_TRACKING_LANDMARKS, 478);
         } else {
-            editor.putString(CAMERA_SIZE, "640x480")
-                    .putString(CAMERA_FPS, "60")
+            // Keep a 60 FPS avatar render target, but avoid asking the face
+            // detector to process 640x480 camera frames at 60 FPS on mid/low-end phones.
+            editor.putString(CAMERA_SIZE, "480x360")
+                    .putString(CAMERA_FPS, "30")
                     .putString(RENDER_FPS, "60")
                     .putString(PHYSICS_FPS, "30")
                     .putString(TEXTURE_SIDE, "512")
