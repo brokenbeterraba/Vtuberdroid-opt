@@ -1979,7 +1979,7 @@ fn update_face_filter(
 }
 
 fn one_euro_alpha(delta_seconds: f32, cutoff_hz: f32) -> f32 {
-    let dt = delta_seconds.clamp(0.001, 0.10);
+    let dt = delta_seconds.clamp(0.001, 0.35);
     let cutoff = cutoff_hz.clamp(0.01, 20.0);
     let tau = 1.0 / (std::f32::consts::TAU * cutoff);
     dt / (dt + tau)
