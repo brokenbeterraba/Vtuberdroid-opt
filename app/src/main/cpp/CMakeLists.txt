@@ -18,5 +18,6 @@ target_link_libraries(vtuberdroid_bridge
     PRIVATE
     vtuberdroid_engine
     android
+    jnigraphics
     log
 )
