@@ -319,8 +319,8 @@ public final class ModelControlsActivity extends Activity {
         list.addView(bar);
     }
 
-    private static String parameterLabel(ParameterInfo info, boolean on, float value) {
-        String label = info.id;
+    private String parameterLabel(ParameterInfo info, boolean on, float value) {
+        String label = displayName(info.id);
         return on ? label + String.format(Locale.US, "  (%.2f)", value)
                 : label + String.format(Locale.US, "  [%.2f … %.2f]", info.min, info.max);
     }
