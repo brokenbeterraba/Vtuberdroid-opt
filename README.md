@@ -1,113 +1,87 @@
-# VtuberDroid Opt
+# VtuberDroid Opt — Alpha 0.1
 
-A lightweight Android Live2D overlay with native Android controls, a transparent SurfaceView, a Rust/C++ model runtime and persistent crash diagnostics.
+> Um experimento para levar avatares Live2D e rastreamento facial a celulares Android modestos e antigos.
 
-## Android compatibility
+**Alpha 0.1 é uma versão experimental.** O objetivo do projeto é investigar como executar um avatar Live2D com rastreamento facial local, tentando manter baixo consumo de memória e processamento. A meta de projeto é alcançar celulares com **2 GB de RAM e processador quad-core**, usando Android 9 como primeira base de compatibilidade. Essa meta ainda precisa ser medida e validada em aparelhos reais; não é uma garantia de desempenho.
 
-- The APK is configured with `minSdk 21` so installation can be attempted on Android 5.0 (API 21) and newer.
-- **Android 9.0 (API 28) or newer is required for supported FaceTrack operation.** The app uses MediaPipe Tasks Vision 1.2.3 / Face Landmarker, whose supported Android baseline is API 28. On Android 5 through Android 8.1, installation may succeed but FaceTrack initialization, native libraries, GPU acceleration, or other runtime features may fail. Those Android versions are experimental and are not supported or verified. No Android 5 compatibility build or legacy tracker is included.
-- For reliable use, install on Android 9 (API 28) or newer with a compatible camera, GLES driver and `arm64-v8a` CPU ABI.
+O aplicativo foi desenvolvido com auxílio de **VibeCode**, conforme declarado pelo autor do projeto.
 
-## Current implementation
+## Compatibilidade nesta Alpha
 
-- Native Android controls and WindowManager floating overlay.
-- Mocari 0.4.3 (MIT) loads Cubism-compatible model3 JSON, MOC3 geometry, textures, motions, expressions and physics.
-- wgpu 30 runs with the **OpenGL ES (GL) backend only** on Android. The engine explicitly requests GL and does not initialize Vulkan.
-- Transparent overlay surface: clear alpha to zero, then draw model geometry.
-- Mocari ModelAnimator evaluates model physics, starts an idle/first available motion, and provides eye-blink, breath and lip-sync controllers.
-- Microphone RMS is passed to the model's LipSync controller.
-- Camera2 supports front/back selection, configurable capture sizes from 160×120 through 4K when the device advertises them, and requested rates from 12 to 60 FPS. The actual stream size and FPS are negotiated against device-supported outputs. The `original` capture choice selects a normal real-time video stream with a non-square camera aspect ratio instead of blindly selecting the largest YUV output.
-- MediaPipe Face Landmarker runs locally on the phone and returns a 478-point face mesh, 52 facial blendshape coefficients and a 4x4 facial transformation matrix.
-- FaceTrack maps head rotation, eye gaze, independent blinks, jaw opening, smile/frown, mouth press/pucker, left/right brow movement, left/right eye squint and cheek movement through JNI into cached Cubism parameter indices.
-- Camera2 capture and Face Landmarker inference run on separate serialized workers. The YUV camera buffer is copied and released before inference; only one copied frame can be queued at a time, and shutdown waits for capture to stop before closing the model task.
-- The model bundle is downloaded during Gradle preBuild and verified against a pinned SHA-256 before it can be packaged. It is stored in app assets at runtime; inference is on-device.
-- Face tracking has independent head, gaze, blink, mouth, expression and smoothing controls, plus reference recalibration (fixed, 2 s, 5 s, 10 s or after face loss).
-- The **Configurações avançadas** screen exposes camera, render and physics FPS independently, capture size, texture side/budget, face-tracking sensitivities and microphone noise gate/gain. Defaults are 640×480 at 30 camera FPS, 30 render FPS, 30 physics FPS, a 4096 px texture-side limit and a 256 MiB decoded texture budget. Original PNGs up to the configured side limit are kept unchanged; files larger than the selected limit are resized. Captures above 640×480 are sampled directly into an inference bitmap capped at 640×480. Camera and tracking setting changes do not restart the Live2D renderer unless texture allocation settings change.
-- Camera callbacks are guarded by a session generation token. A stale frame is discarded before inference; turning FaceTrack off, changing settings, and turning it back on performs an orderly worker/task shutdown and fresh initialization.
-- Every camera session calibrates an 18-frame neutral blendshape baseline. Enable FaceTrack while looking at the camera with a relaxed, neutral face for about one second; expression values are then measured relative to that baseline.
-- The render loop maps left and right brow and eye-squint channels independently and logs missing standard Cubism parameter IDs when a model is loaded.
-- Render lifecycle uses a generation counter so an old native render session cannot be restarted accidentally by a new session.
-- PNG textures retain their original dimensions by default up to a configurable 4096 px maximum side, with a configurable decoded RGBA memory budget (default 256 MiB).
-- The library displays one item per model3 JSON; texture/motion/physics sidecars are not listed as separate avatars.
+- **Android 9 (API 28) ou superior:** mínimo configurado no Gradle desta versão.
+- **Arquitetura:** somente `arm64-v8a` está incluída no APK.
+- **Gráficos:** o motor solicita o backend OpenGL ES (GL) do wgpu. Vulkan não é usado como alternativa nesta versão.
+- **Android 5 a 8.1:** ainda não suportado. Há interesse em otimizar e adaptar o projeto para esses sistemas no futuro, inclusive para tablets antigos que hoje têm pouca utilidade. Isso exigirá trabalho de compatibilidade no rastreamento, bibliotecas nativas e renderização; não basta alterar o número de versão mínima.
+- **2 GB de RAM / quad-core:** objetivo de otimização, não requisito mínimo comprovado nem resultado de benchmark.
 
-## Crash and diagnostic logs
+## Como o aplicativo está organizado
 
-The app writes diagnostics to:
+O código está dividido em duas partes principais:
 
-```
-/storage/emulated/0/vtuberdroid/logs/
-  latest.log
-  session-YYYYMMDD-HHMMSS.log
-  logcat-latest.txt
-```
+1. **Aplicativo Android (Java):** interface, permissões, seleção de modelos, serviço de overlay, Camera2, captura de áudio, configurações, diagnósticos e integração de entrada opcional.
+2. **Motor nativo (Rust + C++/JNI):** carregamento e animação do modelo Live2D compatível, renderização OpenGL ES e aplicação dos parâmetros recebidos do FaceTrack.
 
-The main screen includes **Salvar diagnóstico / logs**. It captures recent Android `main` and `crash` logcat buffers, while Java exceptions, service lifecycle, camera callbacks, JNI, OpenGL adapter/surface information and Rust errors are logged. A Java uncaught-exception handler records Java crashes. Native SIGSEGV cannot be caught by that handler, so the app captures Android's crash log buffer at the next startup.
+O fluxo detalhado, as dependências e as limitações estão em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Notas de engenharia e diagnóstico estão em [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md).
 
-If shared storage is not yet writable, logs temporarily fall back to the app-specific files directory. The logger retries the shared path after storage permission is granted.
+## De onde vêm os sistemas
 
-## Model folder
+### FaceTrack
 
-Create:
+O rastreamento facial é baseado em **MediaPipe Tasks Vision — Face Landmarker**, biblioteca publicada pelo Google. O Gradle baixa o modelo oficial Face Landmarker do armazenamento do Google durante o pré-build e verifica tamanho e SHA-256 antes de incluí-lo no pacote. A inferência acontece no próprio aparelho; o código do aplicativo não envia o vídeo para um servidor.
 
-```
-/storage/emulated/0/vtuberdroid/
-```
+O Face Landmarker fornece uma malha facial de 478 pontos, coeficientes de blendshape e uma matriz de transformação facial. O VtuberDroid usa esses resultados para estimar movimentos da cabeça, olhos, olhar, boca e expressões e encaminhar valores ao motor Live2D. O modelo de face não retorna emoções semânticas prontas: o aplicativo mapeia sinais faciais para parâmetros Cubism conhecidos. O resultado depende dos parâmetros que cada avatar realmente possui.
 
-Keep each model folder intact. The model3 JSON is the entry point and its referenced MOC3, texture, physics, pose, motion and expression files must remain at the relative paths declared by that JSON.
+### Motor Live2D
 
-Example:
+O motor atual utiliza **Mocari**, projeto Rust de código aberto, fixado no repositório em um commit específico e declarado como MIT no próprio projeto. O Mocari é usado para carregar e animar modelos compatíveis com o formato Cubism, incluindo geometria, texturas, motions, expressions e física quando presentes. Isso **não é o SDK oficial Cubism da Live2D**; é uma implementação de terceiros compatível com arquivos/modelos Cubism.
 
-```
-vtuberdroid/
-  Hiyori/
-    Hiyori.model3.json
-    Hiyori.moc3
-    Hiyori.physics3.json
-    textures/
-      texture_00.png
-    motions/
-      idle.motion3.json
-```
+A renderização passa pelo **wgpu 30**, configurado explicitamente com o backend GL. O C++ faz a ponte JNI entre o serviço Android e a biblioteca Rust. A superfície do avatar é uma `SurfaceView` transparente dentro de uma janela de overlay do Android.
 
-No model assets are bundled with this repository. Use models you are licensed to use.
+### Shizuku / olhar por toque
 
-## Optional touch-follow gaze (Shizuku / ADB)
+Há código de integração opcional com Shizuku e um serviço auxiliar que tenta ler eventos de toque via ADB. Essa parte **não deve ser considerada pronta ou estável**: a integração precisa ser refeita, revisada e testada em aparelhos diferentes antes de ser anunciada como suporte funcional. O recurso é opcional e não é necessário para o FaceTrack pela câmera.
 
-The main screen has an opt-in **Olhar acompanha onde toco na tela** switch and a separate **Depuração Wi-Fi / olhar por toque** screen. The feature is off by default and does not start reading input until the user explicitly starts capture.
+## Recursos presentes no código da Alpha
 
-- Android 11+: enable Developer options → Wireless debugging, then start and pair Shizuku. Return to VtuberDroid Opt, grant its Shizuku permission, and start ADB capture.
-- Android 10: Wireless debugging pairing is not available in Android itself. Start Shizuku through ADB from a computer/USB (or another Shizuku-supported method), then start capture in the app.
-- The Shizuku UserService runs with the ADB shell identity (UID 2000) and uses `getevent -lp` to identify the touch device and `getevent -lt` to read its live coordinates.
-- The bridge observes input only; it does not inject or remap touches. Coordinates are normalized, rotated for the current display orientation, passed to the existing Live2D gaze parameters and kept in memory only. They are not written to logs or files.
-- Stop capture in the debug screen to close the ADB reader. Turn the main-screen switch off to restore FaceTrack's facial gaze.
+- Avatar flutuante usando permissão de exibição sobre outros aplicativos.
+- Biblioteca de modelos que procura arquivos `.model3.json` e mantém os arquivos referenciados em suas pastas relativas.
+- Seleção de modelo, movimentos e expressões disponíveis no modelo, e alternância de variantes reconhecidas pelo motor.
+- Captura de câmera com Camera2 e seleção de câmera frontal/traseira e resolução.
+- FaceTrack local com MediaPipe Face Landmarker.
+- Lip sync por nível RMS capturado pelo microfone; depende de permissões e dos parâmetros de boca do avatar.
+- Configurações independentes para FPS de câmera, renderizador e física, além de resolução de captura, sensibilidade e suavização.
+- Limites configuráveis de tamanho e orçamento de memória das texturas.
+- Diagnóstico visual do FaceTrack e exportação de logs.
 
-This requires the Shizuku app/server (API 13 or newer) and explicit permission. Some manufacturers restrict access to input event devices even for ADB shell; in that case the debug screen reports the capture error instead of silently pretending it works. The feature cannot be considered device-verified until tested on the target phone.
+A presença de um recurso no código não significa que ele esteja validado em todos os modelos ou aparelhos. Esta é uma Alpha para testes.
 
-## Build
+## Instalar e testar
 
-GitHub Actions compiles the Rust engine for arm64-v8a, then assembles the Android APK. Open Actions and download the artifact named `VtuberDroid-Opt-debug`.
+O projeto compila um APK de depuração para `arm64-v8a`. O fluxo do GitHub Actions é definido em `.github/workflows/android-build.yml`; após uma execução bem-sucedida, baixe o artefato `VtuberDroid-Opt-debug`.
 
-The Face Landmarker emits facial action coefficients, not semantic emotion labels. The app maps brow-down, eye-squint, mouth-frown, mouth-press and related coefficients to standard Cubism parameters; the visible result depends on whether the selected Live2D model actually defines those parameters. Gaze similarly requires ParamEyeBallX/ParamEyeBallY. The model is not expected to infer every emotion reliably under all lighting and camera conditions. Keep a neutral face for the first second after enabling camera tracking so the per-session baseline is not calibrated from a smile or frown.
+Para testar:
+1. Instale em Android 9 ou superior com arquitetura arm64-v8a.
+2. Conceda apenas as permissões necessárias (armazenamento/modelos, câmera, microfone e sobreposição, conforme os recursos usados).
+3. Coloque os modelos licenciados pelo usuário em `/storage/emulated/0/vtuberdroid/`, preservando a estrutura original.
+4. Comece com o perfil Desempenho ou uma resolução de câmera menor se a inferência ficar lenta.
+5. Ao relatar falhas, use **Salvar diagnóstico / logs** e envie os arquivos gerados.
 
-The OpenGL ES backend needs a compatible GLES 3.0+ driver. Vulkan is not selected or used by the current Android engine. Android API 28 (Android 9) is the supported minimum for MediaPipe Tasks 1.2.3; the APK manifest allows installation from API 21 only as an experimental compatibility attempt. `arm64-v8a` is the packaged ABI.
+## Limitações conhecidas e próximos passos
 
-CI success verifies compilation and APK packaging, not runtime behavior on every device. Test overlay alpha and EGL/GL behavior on physical devices.
+- O alvo de 2 GB de RAM e quad-core ainda precisa de testes e otimizações.
+- Android 5.x é uma meta futura; não funciona como compatibilidade prometida nesta Alpha.
+- O suporte Shizuku/ADB precisa ser refeito e validado.
+- O suporte a modelos Live2D depende dos parâmetros e recursos existentes em cada modelo; variantes e roupas não são garantidas em todos os avatares.
+- O Face Landmarker calcula a malha completa de 478 pontos; reduzir pontos desenhados na tela de diagnóstico não reduz o custo da inferência.
+- A versão empacota apenas arm64-v8a e não inclui backend Vulkan.
+- A compilação bem-sucedida comprova que o código compila e o APK é empacotado; não comprova desempenho ou funcionamento em todos os dispositivos.
 
-## Engineering notes
+## Licenças e créditos
 
-See [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md) for the exact dependencies, memory limits, diagnostic paths and known gaps.
+- **MediaPipe Tasks Vision / Face Landmarker:** Google; dependência `com.google.mediapipe:tasks-vision:1.2.3` e modelo Face Landmarker oficial baixado no pré-build.
+- **Mocari:** projeto de terceiros, repositório [Eatgrapes/Mocari](https://github.com/Eatgrapes/Mocari), commit `5037e7182c66f3717deedc81f0202c759110218c`; a dependência declara MIT.
+- **wgpu:** biblioteca Rust usada para a camada gráfica.
+- **Shizuku:** integração opcional por meio das dependências oficiais `dev.rikka.shizuku:api` e `provider`; integração ainda não considerada pronta.
+- **VibeCode:** ferramenta/fluxo de desenvolvimento utilizado na criação do aplicativo, conforme informado pelo autor.
 
-
-See [OpenVT integration notes](docs/OPENVT_INTEGRATION_NOTES.md) for the tracking architecture and compatibility decisions.
-
-
-## Diagnóstico visual FaceTrack (0.21.0)
-
-A tela **Diagnóstico visual FaceTrack** é uma ferramenta temporária de desenvolvimento:
-- mostra o bitmap RGB entregue ao MediaPipe, sem espelhar a imagem;
-- aplica à visualização a mesma rotação informada à inferência;
-- sobrepõe os pontos faciais retornados pelo modelo, realçando olhos, nariz e boca;
-- apresenta eyeBlinkLeft/Right, jawOpen, mouthSmileLeft/Right e pose yaw/pitch/roll;
-- informa a idade do último quadro e do último resultado para separar atraso de câmera e inferência.
-
-A tela é uma Activity não exportada, ativa somente em primeiro plano, com FLAG_SECURE. O preview não aparece no overlay flutuante, não é gravado e não é enviado por broadcast. Ao sair da tela, a publicação de quadros é desativada e o bitmap temporário é liberado. Remover esta ferramenta antes da versão pública.
+Consulte as licenças originais das dependências e dos modelos Live2D utilizados. O repositório não inclui modelos de terceiros.
