@@ -214,6 +214,26 @@ public final class AppSettings {
                 if ("fr".equals(lang)) return fr[i];
             }
         }
+        if ("Configuração inicial — escolha um perfil".equals(source)) {
+            return "en".equals(lang) ? "Initial setup — choose a profile"
+                    : "es".equals(lang) ? "Configuración inicial — elige un perfil"
+                    : "Configuration initiale — choisissez un profil";
+        }
+        if (source.startsWith("Economia de bateria\nMenor resolução")) {
+            return "en".equals(lang) ? "Battery saver\nLower tracking resolution, capture/rendering at 15 FPS, physics at 30 FPS and textures up to 240 px."
+                    : "es".equals(lang) ? "Ahorro de batería\nMenor resolución de seguimiento, captura/renderizado a 15 FPS, física a 30 FPS y texturas de hasta 240 px."
+                    : "Économie de batterie\nRésolution de suivi réduite, capture/rendu à 15 FPS, physique à 30 FPS et textures jusqu’à 240 px.";
+        }
+        if (source.startsWith("Desempenho\nCaptura reduzida")) {
+            return "en".equals(lang) ? "Performance\nReduced capture to target 60 FPS, physics at 30 FPS and textures up to 512 px. Preview points can be adjusted in Advanced."
+                    : "es".equals(lang) ? "Rendimiento\nCaptura reducida para buscar 60 FPS, física a 30 FPS y texturas de hasta 512 px. Los puntos de vista previa se ajustan en Avanzado."
+                    : "Performance\nCapture réduite pour viser 60 FPS, physique à 30 FPS et textures jusqu’à 512 px. Les points d’aperçu se règlent dans Avancé.";
+        }
+        if (source.startsWith("Qualidade\nUsa a maior resolução")) {
+            return "en".equals(lang) ? "Quality\nUses the highest detected camera resolution and targets 60 FPS, respecting the configured texture limit."
+                    : "es".equals(lang) ? "Calidad\nUsa la mayor resolución de cámara detectada y busca 60 FPS, respetando el límite de texturas configurado."
+                    : "Qualité\nUtilise la résolution de caméra détectée la plus élevée et vise 60 FPS, en respectant la limite de textures configurée.";
+        }
         return source;
     }
 
