@@ -205,7 +205,7 @@ public final class AppSettings {
             editor.putString(CAMERA_SIZE, "320x240")
                     .putString(CAMERA_FPS, "15")
                     .putString(RENDER_FPS, "15")
-                    .putString(PHYSICS_FPS, "15")
+                    .putString(PHYSICS_FPS, "30")
                     .putString(TEXTURE_SIDE, "240")
                     .putInt(MAX_TRACKING_LANDMARKS, 64);
         } else if ("quality".equals(selected)) {
@@ -240,6 +240,12 @@ public final class AppSettings {
         } else {
             editor.putString(TEXTURE_SIDE, "512")
                     .putInt(MAX_TRACKING_LANDMARKS, 160);
+        }
+        // The former 15 FPS physics preset caused unstable Cubism simulations.
+        // Migrate that old default to 30 FPS without changing camera/render FPS.
+        if (("battery".equals(profile) || "performance".equals(profile))
+                && "15".equals(preferences.getString(PHYSICS_FPS, "30"))) {
+            editor.putString(PHYSICS_FPS, "30");
         }
         editor.putBoolean(marker, true).apply();
     }
