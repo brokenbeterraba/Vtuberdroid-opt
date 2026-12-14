@@ -47,6 +47,11 @@ public final class FaceTrackDiagnostics {
         if (source == null || source.isRecycled()) return;
         synchronized (LOCK) {
             if (!enabled) return;
+            long now = android.os.SystemClock.elapsedRealtime();
+            // The diagnostic preview is intentionally sampled at 5 FPS. Copying
+            // every camera frame doubled bitmap memory traffic without improving
+            // the 10 FPS diagnostic view.
+            if (frameAtMs != 0L && now - frameAtMs < 200L) return;
             Bitmap copy;
             try { copy = source.copy(Bitmap.Config.ARGB_8888, false); }
             catch (Throwable ignored) { return; }
@@ -55,7 +60,7 @@ public final class FaceTrackDiagnostics {
             rotation = normalize(inputRotation);
             sourceWidth = source.getWidth();
             sourceHeight = source.getHeight();
-            frameAtMs = android.os.SystemClock.elapsedRealtime();
+            frameAtMs = now;
             state = "Quadro recebido; aguardando resultado";
         }
     }
@@ -81,6 +86,10 @@ public final class FaceTrackDiagnostics {
                                    float eyeOpenLeft, float eyeOpenRight) {
         synchronized (LOCK) {
             if (!enabled) return;
+            long now = android.os.SystemClock.elapsedRealtime();
+            // Landmarks are computed every inference frame, but the preview only
+            // needs 10 updates per second. Keep live tracking itself untouched.
+            if (resultAtMs != 0L && now - resultAtMs < 100L) return;
             if (landmarks == null || landmarks.isEmpty()) {
                 points = null;
                 state = "INFERÊNCIA CONCLUÍDA — NENHUM ROSTO";
@@ -105,7 +114,7 @@ public final class FaceTrackDiagnostics {
             roll = headRoll;
             leftEyeOpen = clamp01(eyeOpenLeft);
             rightEyeOpen = clamp01(eyeOpenRight);
-            resultAtMs = android.os.SystemClock.elapsedRealtime();
+            resultAtMs = now;
         }
     }
 
