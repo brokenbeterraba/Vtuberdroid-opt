@@ -192,7 +192,7 @@ public final class MainActivity extends Activity {
                     status.setText(cameraMessage);
                     if (startLoadingActive) {
                         updateStartLoading(cameraMessage);
-                        loadingHandler.postDelayed(this::dismissStartLoading, 900L);
+                        loadingHandler.postDelayed(MainActivity.this::dismissStartLoading, 900L);
                     }
                 }
             }
