@@ -535,7 +535,7 @@ public final class MainActivity extends Activity {
                     (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Model3 JSON",
                     modelFile.getAbsolutePath()));
-            Toast.makeText(this, "Caminho copiado.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, AppSettings.text(this, "Caminho copiado."), Toast.LENGTH_SHORT).show();
             return true;
         });
         menu.show();
@@ -571,7 +571,7 @@ public final class MainActivity extends Activity {
             // clothing, ears and accessory toggles, even when model3.json omits them.
             scanExpressionFiles(modelFile.getParentFile(), expressionFiles, seen, 0);
             if (expressionFiles.isEmpty()) {
-                Toast.makeText(this, "Nenhum arquivo .exp3.json foi encontrado neste modelo.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Nenhum arquivo .exp3.json foi encontrado neste modelo."), Toast.LENGTH_LONG).show();
                 return;
             }
 
@@ -632,7 +632,7 @@ public final class MainActivity extends Activity {
             scanExpressionFiles(modelFile.getParentFile(), files, seen, 0);
             JSONArray nativeParts = readModelParts(modelFile);
             if (files.isEmpty() && nativeParts.length() == 0) {
-                Toast.makeText(this, "Nenhuma parte Cubism ou expressão .exp3.json encontrada.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Nenhuma parte Cubism ou expressão .exp3.json encontrada."), Toast.LENGTH_LONG).show();
                 return;
             }
 
@@ -850,7 +850,7 @@ public final class MainActivity extends Activity {
 
         String conflict = findVariantParameterConflict(active);
         if (!conflict.isEmpty()) {
-            Toast.makeText(this, "Parâmetro compartilhado: " + conflict
+            Toast.makeText(this, AppSettings.text(this, "Parâmetro compartilhado: ") + conflict
                     + ". Essas peças podem se sobrepor.", Toast.LENGTH_LONG).show();
         }
         sendModelVariantCommand(modelFile, assetPath, enabled);
@@ -921,7 +921,7 @@ public final class MainActivity extends Activity {
         try {
             JSONObject motions = readModelReferences(modelFile).optJSONObject("Motions");
             if (motions == null || motions.length() == 0) {
-                Toast.makeText(this, "Este modelo não declara motions no model3.json.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Este modelo não declara motions no model3.json."), Toast.LENGTH_LONG).show();
                 return;
             }
             java.util.ArrayList<String> labels = new java.util.ArrayList<>();
@@ -941,7 +941,7 @@ public final class MainActivity extends Activity {
                 }
             }
             if (paths.isEmpty()) {
-                Toast.makeText(this, "Nenhuma motion válida foi declarada pelo modelo.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Nenhuma motion válida foi declarada pelo modelo."), Toast.LENGTH_LONG).show();
                 return;
             }
             labels.add("Parar animação");
@@ -1064,20 +1064,20 @@ public final class MainActivity extends Activity {
                 }
             }
             if (path == null) {
-                Toast.makeText(this, "Escolha o JSON no armazenamento compartilhado para manter os arquivos relativos.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Escolha o JSON no armazenamento compartilhado para manter os arquivos relativos."), Toast.LENGTH_LONG).show();
                 return;
             }
             File selected = new File(path);
             if (!selected.isFile() || !selected.getName().toLowerCase().endsWith(".model3.json")) {
-                Toast.makeText(this, "Selecione o arquivo de entrada .model3.json, não um expression/physics JSON isolado.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, AppSettings.text(this, "Selecione o arquivo de entrada .model3.json, não um expression/physics JSON isolado."), Toast.LENGTH_LONG).show();
                 return;
             }
             persistSelectedModel(selected);
             status.setText("Modelo selecionado pelo seletor: " + selectedModelPath
                     + "\nMantenha todos os arquivos referenciados na estrutura relativa original.");
-            Toast.makeText(this, "Arquivo model3.json selecionado.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, AppSettings.text(this, "Arquivo model3.json selecionado."), Toast.LENGTH_SHORT).show();
         } catch (Exception error) {
-            Toast.makeText(this, "Falha ao abrir o JSON: " + error.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, AppSettings.text(this, "Falha ao abrir o JSON: ") + error.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -1118,7 +1118,7 @@ public final class MainActivity extends Activity {
 
     private void startOverlay() {
         if (selectedModelPath == null || selectedModelPath.isEmpty()) {
-            Toast.makeText(this, "Selecione um modelo Live2D primeiro.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, AppSettings.text(this, "Selecione um modelo Live2D primeiro."), Toast.LENGTH_SHORT).show();
             return;
         }
         if (!Settings.canDrawOverlays(this)) {
@@ -1153,7 +1153,7 @@ public final class MainActivity extends Activity {
         } catch (RuntimeException error) {
             dismissStartLoading();
             status.setText("Falha ao iniciar: " + error.getMessage());
-            Toast.makeText(this, "Não foi possível iniciar o personagem flutuante.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, AppSettings.text(this, "Não foi possível iniciar o personagem flutuante."), Toast.LENGTH_LONG).show();
         }
     }
 
