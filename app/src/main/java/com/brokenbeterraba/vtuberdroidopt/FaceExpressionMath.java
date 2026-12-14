@@ -7,6 +7,20 @@ final class FaceExpressionMath {
     private FaceExpressionMath() { }
 
     /**
+     * Removes each eye's own relaxed-state blink score before converting it
+     * to an eyelid-closure amount. This keeps naturally asymmetric eyelids
+     * from being interpreted as a permanent wink.
+     */
+    static float normalizeBlinkScore(float rawScore, float neutralScore) {
+        if (!finite(rawScore) || !finite(neutralScore)) return 0.0f;
+        float raw = clamp(rawScore, 0.0f, 1.0f);
+        float neutral = clamp(neutralScore, 0.0f, 1.0f);
+        float deadZone = 0.02f;
+        float headroom = Math.max(0.25f, 1.0f - neutral);
+        return clamp((raw - neutral - deadZone) / headroom, 0.0f, 1.0f);
+    }
+
+    /**
      * Only learn a neutral baseline from frames that look plausibly relaxed.
      * Brows are deliberately excluded: bangs may hide them and distort their
      * predicted blendshapes during the initial calibration window.
@@ -18,7 +32,11 @@ final class FaceExpressionMath {
                 && Math.max(score(blend, "mouthSmileLeft"), score(blend, "mouthSmileRight")) < 0.25f
                 && Math.max(score(blend, "mouthFrownLeft"), score(blend, "mouthFrownRight")) < 0.25f
                 && score(blend, "mouthPucker") < 0.25f
-                && Math.max(score(blend, "eyeBlinkLeft"), score(blend, "eyeBlinkRight")) < 0.35f;
+                // One eye may naturally score higher than the other. Accept
+                // that asymmetry as neutral, but reject frames where both eyes
+                // are substantially closed (a blink or deliberate squint).
+                && Math.max(score(blend, "eyeBlinkLeft"), score(blend, "eyeBlinkRight")) < 0.70f
+                && (score(blend, "eyeBlinkLeft") + score(blend, "eyeBlinkRight")) * 0.5f < 0.30f;
     }
 
     /**
