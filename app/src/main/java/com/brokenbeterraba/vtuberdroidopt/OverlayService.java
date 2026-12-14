@@ -249,7 +249,10 @@ public final class OverlayService extends Service {
     private long lastDiagnosticsCameraFrames;
     private long lastDiagnosticsInferenceFrames;
     private long lastDiagnosticsDroppedFrames;
-    private final Handler diagnosticsHandler = new Handler(Looper.getMainLooper());
+    private HandlerThread diagnosticsThread;
+    private Handler diagnosticsHandler;
+    private final Object cameraStatusLogLock = new Object();
+    private String lastCameraStatusLogged;
     private final Runnable runtimeDiagnostics = new Runnable() {
         @Override public void run() {
             long wall = SystemClock.elapsedRealtime();
@@ -285,7 +288,7 @@ public final class OverlayService extends Service {
                     dropPercent, cameraFps, inferenceFps, lastCameraFrameWidth, lastCameraFrameHeight,
                     lastInferenceFrameWidth, lastInferenceFrameHeight, lastFrameConversionDurationMs,
                     lastInferenceDurationMs, faceLandmarkerGpuActive ? "GPU" : "CPU"));
-            diagnosticsHandler.postDelayed(this, 15000L);
+            diagnosticsHandler.postDelayed(this, 30000L);
         }
     };
     private final Handler cameraHealthHandler = new Handler(Looper.getMainLooper());
@@ -501,6 +504,11 @@ public final class OverlayService extends Service {
     }
 
     private void publishCameraStatus(String state, String detail) {
+        boolean logTransition;
+        synchronized (cameraStatusLogLock) {
+            logTransition = !state.equals(lastCameraStatusLogged);
+            if (logTransition) lastCameraStatusLogged = state;
+        }
         Intent status = new Intent("com.brokenbeterraba.vtuberdroidopt.CAMERA_STATUS");
         status.setPackage(getPackageName());
         status.putExtra("state", state);
@@ -508,7 +516,9 @@ public final class OverlayService extends Service {
         status.putExtra("frames", lastCameraFrameTimestamp);
         status.putExtra("face", lastFaceResultTimestamp);
         sendBroadcast(status);
-        VtuberLog.i("CameraHealth", state + ": " + detail);
+        // The health UI refreshes periodically, but persistent logs should record
+        // state transitions only rather than writing an identical status every 2s.
+        if (logTransition) VtuberLog.i("CameraHealth", state + ": " + detail);
     }
 
     @Override
@@ -564,7 +574,11 @@ public final class OverlayService extends Service {
         };
         registerComponentCallbacks(orientationCallbacks);
         createNotificationChannel();
-        diagnosticsHandler.postDelayed(runtimeDiagnostics, 10000L);
+        diagnosticsThread = new HandlerThread("vt-runtime-diagnostics",
+                android.os.Process.THREAD_PRIORITY_LOWEST);
+        diagnosticsThread.start();
+        diagnosticsHandler = new Handler(diagnosticsThread.getLooper());
+        diagnosticsHandler.postDelayed(runtimeDiagnostics, 15000L);
         cameraDesiredEnabled = AppSettings.bool(this, AppSettings.CAMERA_ENABLED, false);
         touchGazeEnabled = getSharedPreferences("vtuberdroid_touch", MODE_PRIVATE)
                 .getBoolean("gaze_enabled", false);
@@ -2283,6 +2297,7 @@ public final class OverlayService extends Service {
         int yBase = yBuffer.position(), uBase = uBuffer.position(), vBase = vBuffer.position();
         int yLimit = yBuffer.limit(), uLimit = uBuffer.limit(), vLimit = vBuffer.limit();
         int yStride = planes[0].getRowStride();
+        int yPixelStride = planes[0].getPixelStride();
         int uvStride = planes[1].getRowStride();
         int uvPixelStride = planes[1].getPixelStride();
         int vStride = planes[2].getRowStride();
@@ -2299,7 +2314,7 @@ public final class OverlayService extends Service {
             int vvRow = vBase + (sourceY >> 1) * vStride;
             for (int col = 0; col < width; col++) {
                 int sourceX = Math.min(sourceWidth - 1, col * sourceWidth / width);
-                int yi = yRow + sourceX;
+                int yi = yRow + sourceX * yPixelStride;
                 int ui = uvRow + (sourceX >> 1) * uvPixelStride;
                 int vi = vvRow + (sourceX >> 1) * vPixelStride;
                 if (yi >= yLimit || ui >= uLimit || vi >= vLimit) return null;
@@ -2673,7 +2688,12 @@ public final class OverlayService extends Service {
             displayRotationListener = null;
             displayManager = null;
         }
-        diagnosticsHandler.removeCallbacks(runtimeDiagnostics);
+        if (diagnosticsHandler != null) diagnosticsHandler.removeCallbacks(runtimeDiagnostics);
+        if (diagnosticsThread != null) {
+            diagnosticsThread.quitSafely();
+            diagnosticsThread = null;
+            diagnosticsHandler = null;
+        }
         if (faceOrientationListener != null) {
             faceOrientationListener.disable();
             faceOrientationListener = null;
