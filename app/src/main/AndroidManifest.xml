@@ -12,7 +12,6 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
-        android:name=".VtuberApp"
         android:allowBackup="false"
         android:label="VtuberDroid Opt"
         android:icon="@mipmap/ic_launcher"
