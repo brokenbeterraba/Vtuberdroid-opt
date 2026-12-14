@@ -40,17 +40,19 @@ public final class AdvancedSettingsActivity extends Activity {
         title.setTextSize(23);
         title.setTextColor(ThemeHelper.primaryText(this));
         root.addView(title);
+        sectionHeader(root, "Geral");
         addNote(root, "A câmera usa a melhor saída compatível dentro do limite de entrada do FaceTrack (até 640×480). O aplicativo requer Android 9 (API 28) ou superior.");
         addSpinner(root, "Perfil de rastreamento", new String[]{
                         "Economia de bateria", "Desempenho", "Qualidade"},
                 AppSettings.TRACKING_PROFILE,
                 new String[]{"battery","performance","quality"}, "performance");
         addNote(root, "Economia usa 320×240 a 15 FPS; Desempenho usa 480×360 a 30 FPS na câmera e tenta renderizar a 60 FPS; Qualidade usa até 640×480 e tenta 60 FPS. O Face Landmarker não recebe mais que 640×480: resoluções 720p/2K/4K eram reduzidas e só gastavam recursos.");
-        addSpinner(root, "Idioma do aplicativo", new String[]{"Automático (idioma do sistema)", "Português", "English", "Español"},
-                AppSettings.APP_LANGUAGE, new String[]{"system","pt","en","es"}, "system");
+        addSpinner(root, "Idioma do aplicativo", new String[]{"Automático (idioma do sistema)", "Português", "English", "Español", "Français"},
+                AppSettings.APP_LANGUAGE, new String[]{"system","pt","en","es","fr"}, "system");
 
         addSpinner(root, "Tema do aplicativo", new String[]{"Automático do sistema", "Claro", "Escuro"},
                 AppSettings.APP_THEME, new String[]{"system","light","dark"}, "system");
+        sectionHeader(root, "Câmera e resolução");
         addSpinner(root, "Câmera", new String[]{"Frontal", "Traseira"},
                 AppSettings.CAMERA_FACING, new String[]{"front","back"}, "front");
         String storedCameraSize = AppSettings.string(this, AppSettings.CAMERA_SIZE, "original");
@@ -71,6 +73,7 @@ public final class AdvancedSettingsActivity extends Activity {
         }
         addSpinner(root, "Resolução máxima do FaceTrack", cameraSizeLabels,
                 AppSettings.CAMERA_SIZE, cameraSizeValues, "original");
+        sectionHeader(root, "Gráficos e desempenho");
         addSpinner(root, "FPS da câmera", new String[]{"FPS original", "12 FPS", "15 FPS", "24 FPS", "30 FPS", "40 FPS", "50 FPS", "60 FPS"},
                 AppSettings.CAMERA_FPS, new String[]{"0","12","15","24","30","40","50","60"}, "0");
         addSpinner(root, "FPS do renderizador Live2D", new String[]{"12 FPS", "15 FPS", "24 FPS", "30 FPS (padrão)", "40 FPS", "50 FPS", "60 FPS"},
@@ -85,7 +88,9 @@ public final class AdvancedSettingsActivity extends Activity {
         addSpinner(root, "Orçamento de memória de texturas", new String[]{"32 MB", "64 MB (padrão)", "80 MB", "100 MB"},
                 AppSettings.TEXTURE_BUDGET, new String[]{"32","64","80","100"}, "64");
 
+        sectionHeader(root, "Modelo e memória");
         addNote(root, "Sensibilidade do rastreamento facial");
+        sectionHeader(root, "Sensibilidade e FaceTrack");
         addSeek(root, "Movimento da cabeça (esquerda/direita)", AppSettings.SENSITIVITY_HEAD, 50, 250, 150, "%");
         addSeek(root, "Inclinação da cabeça (cima/baixo)", AppSettings.SENSITIVITY_PITCH, 50, 300, 175, "%");
         addSeek(root, "Piscar dos olhos", AppSettings.SENSITIVITY_BLINK, 50, 250, 100, "%");
@@ -98,6 +103,7 @@ public final class AdvancedSettingsActivity extends Activity {
         addSeek(root, "Sensibilidade do microfone", AppSettings.MIC_LIPSYNC_SENSITIVITY, 50, 300, 100, "%");
         addSeek(root, "Filtro de ruído do microfone", AppSettings.MIC_NOISE_GATE, 0, 30, 8, "‰");
 
+        sectionHeader(root, "Calibração e detecção facial");
         addSpinner(root, "Recalibração automática", new String[]{
                 "Fixo — não recalibrar automaticamente",
                 "A cada 2 segundos", "A cada 5 segundos",
@@ -132,6 +138,7 @@ public final class AdvancedSettingsActivity extends Activity {
         addSeek(root, "Quantidade de pontos faciais na prévia (32–478)", AppSettings.MAX_TRACKING_LANDMARKS,
                 32, 478, AppSettings.maxTrackingLandmarks(this), " pontos");
 
+        sectionHeader(root, "Controles do modelo");
         addNote(root, "Ajuste fino e compatibilidade de modelos");
         Button tuning = new Button(this);
         tuning.setText("Ajuste fino do rastreamento (ganho, zona morta, inversão)");
@@ -145,6 +152,7 @@ public final class AdvancedSettingsActivity extends Activity {
         modelControls.setOnClickListener(v -> startActivity(new Intent(this, ModelControlsActivity.class)));
         root.addView(modelControls);
 
+        sectionHeader(root, "Diagnóstico e ferramentas");
         addNote(root, "Ferramentas de diagnóstico");
         Button preview = new Button(this);
         preview.setText("Pré-visualização e pontos do FaceTrack");
@@ -214,6 +222,21 @@ public final class AdvancedSettingsActivity extends Activity {
         });
         root.addView(save);
         setContentView(scroll);
+    }
+
+
+    private void sectionHeader(LinearLayout root, String title) {
+        TextView header = new TextView(this);
+        header.setText(AppSettings.text(this, title));
+        header.setTextColor(ThemeHelper.primaryText(this));
+        header.setTextSize(16);
+        header.setTypeface(null, android.graphics.Typeface.BOLD);
+        header.setPadding(0, dp(20), 0, dp(8));
+        root.addView(header);
+        android.view.View divider = new android.view.View(this);
+        divider.setBackgroundColor(ThemeHelper.secondaryText(this));
+        root.addView(divider, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
     }
 
     private void addNote(LinearLayout root, String text) {
