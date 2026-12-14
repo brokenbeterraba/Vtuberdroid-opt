@@ -1116,14 +1116,6 @@ impl Engine {
         for (_, variant) in &self.avatar.variants {
             variant.apply(runtime);
         }
-        // User overrides from the model controls screen win over everything above:
-        // part opacity (hide/show any part) and fixed parameter values.
-        for (index, value) in &self.avatar.part_overrides {
-            runtime.set_part_opacity_by_index(*index, *value);
-        }
-        for (index, value) in &self.avatar.parameter_overrides {
-            runtime.set_parameter_by_index(*index, *value);
-        }
         // Apply model-authored Cubism physics when the model includes physics3.json.
         let physics_step = 1.0 / PHYSICS_FPS.load(Ordering::Relaxed).clamp(10, 60) as f32;
         self.physics_accumulator = (self.physics_accumulator + delta)
@@ -1162,6 +1154,16 @@ impl Engine {
         }
 
         runtime.apply_pose(delta);
+        // Apply user overrides last so model physics, fallback inertia and pose
+        // fading cannot overwrite a value the user explicitly fixed.
+        // User overrides from the model controls screen win over everything above:
+        // part opacity (hide/show any part) and fixed parameter values.
+        for (index, value) in &self.avatar.part_overrides {
+            runtime.set_part_opacity_by_index(*index, *value);
+        }
+        for (index, value) in &self.avatar.parameter_overrides {
+            runtime.set_parameter_by_index(*index, *value);
+        }
         runtime.update_meshes()
             .ok_or_else(|| "face tracking mesh update failed".to_string())?;
 
