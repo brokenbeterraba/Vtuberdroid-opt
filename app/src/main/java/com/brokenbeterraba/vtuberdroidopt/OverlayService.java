@@ -558,6 +558,10 @@ public final class OverlayService extends Service {
             nativeLoaded = false;
             VtuberLog.e("OverlayService", "Could not load vtuberdroid_bridge", error);
         }
+        // Defer tuning library/state initialization until the overlay service is
+        // actually requested; loading the large Rust engine in Application.onCreate
+        // wastes cold-start time and memory when the user only opens settings.
+        if (nativeLoaded) EngineTuning.initialize(this);
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         lastDisplayRotationDegrees = getDisplayRotationDegrees();
