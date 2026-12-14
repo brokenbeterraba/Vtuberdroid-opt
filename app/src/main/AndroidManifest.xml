@@ -12,6 +12,7 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
+        android:name=".VtuberApp"
         android:allowBackup="false"
         android:label="VtuberDroid Opt"
         android:icon="@mipmap/ic_launcher"
@@ -39,6 +40,14 @@
             android:name=".AdvancedSettingsActivity"
             android:exported="false"
             android:label="Configurações avançadas" />
+        <activity
+            android:name=".TuningActivity"
+            android:exported="false"
+            android:label="Ajuste fino do rastreamento" />
+        <activity
+            android:name=".ModelControlsActivity"
+            android:exported="false"
+            android:label="Controles do modelo" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

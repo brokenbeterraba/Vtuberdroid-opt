@@ -132,6 +132,19 @@ public final class AdvancedSettingsActivity extends Activity {
         addSeek(root, "Quantidade de pontos faciais na prévia (32–478)", AppSettings.MAX_TRACKING_LANDMARKS,
                 32, 478, AppSettings.maxTrackingLandmarks(this), " pontos");
 
+        addNote(root, "Ajuste fino e compatibilidade de modelos");
+        Button tuning = new Button(this);
+        tuning.setText("Ajuste fino do rastreamento (ganho, zona morta, inversão)");
+        ThemeHelper.styleButton(this, tuning);
+        tuning.setOnClickListener(v -> startActivity(new Intent(this, TuningActivity.class)));
+        root.addView(tuning);
+
+        Button modelControls = new Button(this);
+        modelControls.setText("Controles do modelo (roupas, acessórios, partes e parâmetros)");
+        ThemeHelper.styleButton(this, modelControls);
+        modelControls.setOnClickListener(v -> startActivity(new Intent(this, ModelControlsActivity.class)));
+        root.addView(modelControls);
+
         addNote(root, "Ferramentas de diagnóstico");
         Button preview = new Button(this);
         preview.setText("Pré-visualização e pontos do FaceTrack");
