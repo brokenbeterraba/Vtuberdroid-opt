@@ -265,7 +265,7 @@ public final class AppSettings {
                 if ("fr".equals(lang)) return fr[i];
             }
         }
-        return source;
+        return translateSettingsExtra(lang, source);
     }
     /**
      * The 0.20 stable FaceTrack restore defaults to the selfie camera once.
