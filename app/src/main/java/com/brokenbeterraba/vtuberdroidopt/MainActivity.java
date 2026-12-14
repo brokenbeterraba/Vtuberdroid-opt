@@ -175,13 +175,6 @@ public final class MainActivity extends Activity {
                 String detail = intent.getStringExtra("detail");
                 String cameraMessage = "Câmera: " + (state == null ? "—" : state) + "\n"
                         + (detail == null ? "Sem detalhes" : detail);
-                boolean startupOrWaiting = "STARTING".equals(state) || "RESTARTING".equals(state)
-                        || "RECOVERING".equals(state) || "WAITING_FRAMES".equals(state)
-                        || "TRACKER_INITIALIZING".equals(state) || "CALIBRATING".equals(state)
-                        || "RENDER_INITIALIZING".equals(state) || "NO_FACE".equals(state)
-                        || "DEGRADED".equals(state) || "TRACKER_STALLED".equals(state)
-                        || "TRACKER_ERROR".equals(state) || "STALLED".equals(state)
-                        || "RECOVERY_FAILED".equals(state);
                 boolean healthyState = "OK".equals(state) || "DEGRADED".equals(state);
                 boolean fullyReady = healthyState && detail != null
                         && detail.contains("JNI=pronto")
