@@ -198,6 +198,22 @@ public final class AppSettings {
                 return source;
             }
         }
+        return translateExtra(lang, source);
+    }
+
+
+    private static String translateExtra(String lang, String source) {
+        String[] keys = {"Parar","Live2D overlay ativo","Geral","Câmera e resolução","Gráficos e desempenho","Modelo e memória","Sensibilidade e FaceTrack","Calibração e detecção facial","Controles do modelo","Diagnóstico e ferramentas","Français"};
+        String[] en = {"Stop","Live2D overlay active","General","Camera and resolution","Graphics and performance","Model and memory","Sensitivity and FaceTrack","Calibration and face detection","Model controls","Diagnostics and tools","French"};
+        String[] es = {"Detener","Superposición Live2D activa","General","Cámara y resolución","Gráficos y rendimiento","Modelo y memoria","Sensibilidad y FaceTrack","Calibración y detección facial","Controles del modelo","Diagnóstico y herramientas","Francés"};
+        String[] fr = {"Arrêter","Superposition Live2D active","Général","Caméra et résolution","Graphismes et performances","Modèle et mémoire","Sensibilité et FaceTrack","Calibration et détection du visage","Contrôles du modèle","Diagnostic et outils","Français"};
+        for (int i = 0; i < keys.length; i++) {
+            if (keys[i].equals(source)) {
+                if ("en".equals(lang)) return en[i];
+                if ("es".equals(lang)) return es[i];
+                if ("fr".equals(lang)) return fr[i];
+            }
+        }
         return source;
     }
 
