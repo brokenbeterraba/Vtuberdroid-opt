@@ -982,6 +982,63 @@ impl Engine {
     }
 }
 
+/// Hysteretic FPS controller: preserve the requested high rate when it is
+/// sustainable, fall back to 30 FPS after sustained overload, and only retry
+/// the higher target after several seconds of measured headroom.
+#[derive(Default)]
+struct AdaptiveRenderCap {
+    current_fps: u32,
+    overloaded_frames: u32,
+    headroom_frames: u32,
+}
+
+impl AdaptiveRenderCap {
+    fn update(&mut self, requested_fps: u32, render_work: Duration) -> u32 {
+        let requested = requested_fps.clamp(10, 60);
+        if requested <= 30 {
+            self.current_fps = requested;
+            self.overloaded_frames = 0;
+            self.headroom_frames = 0;
+            return self.current_fps;
+        }
+
+        if self.current_fps == 0 || self.current_fps > requested {
+            self.current_fps = requested;
+            self.overloaded_frames = 0;
+            self.headroom_frames = 0;
+            return self.current_fps;
+        }
+
+        if self.current_fps < requested {
+            // Recovery needs comfortable headroom, not merely one good frame.
+            if render_work < Duration::from_micros(12_500) {
+                self.headroom_frames = self.headroom_frames.saturating_add(1);
+            } else {
+                self.headroom_frames = 0;
+            }
+            if self.headroom_frames >= 180 {
+                self.current_fps = requested;
+                self.headroom_frames = 0;
+                self.overloaded_frames = 0;
+            }
+        } else {
+            // 18 ms allows small scheduling jitter but catches a sustained
+            // inability to meet a 60 FPS frame budget.
+            if render_work > Duration::from_millis(18) {
+                self.overloaded_frames = self.overloaded_frames.saturating_add(1);
+            } else {
+                self.overloaded_frames = 0;
+            }
+            if self.overloaded_frames >= 30 {
+                self.current_fps = 30;
+                self.overloaded_frames = 0;
+                self.headroom_frames = 0;
+            }
+        }
+        self.current_fps
+    }
+}
+
 fn resolve_parameter_index(parameter_ids: &[String], aliases: &[&str]) -> Option<usize> {
     // Prefer exact standard IDs before case-insensitive aliases.
     for alias in aliases {
@@ -1006,7 +1063,46 @@ mod parameter_mapping_tests {
         resolve_mouth_open,
         resolve_parameter_index,
         take_physics_steps,
+        AdaptiveRenderCap,
     };
+
+    #[test]
+    fn adaptive_render_cap_drops_to_thirty_after_sustained_overload() {
+        let mut cap = AdaptiveRenderCap::default();
+        assert_eq!(cap.update(60, Duration::from_millis(10)), 60);
+        for _ in 0..29 {
+            assert_eq!(cap.update(60, Duration::from_millis(22)), 60);
+        }
+        assert_eq!(cap.update(60, Duration::from_millis(22)), 30);
+    }
+
+    #[test]
+    fn adaptive_render_cap_requires_sustained_headroom_before_recovery() {
+        let mut cap = AdaptiveRenderCap::default();
+        for _ in 0..30 { cap.update(60, Duration::from_millis(22)); }
+        assert_eq!(cap.current_fps, 30);
+        for _ in 0..179 {
+            assert_eq!(cap.update(60, Duration::from_millis(10)), 30);
+        }
+        assert_eq!(cap.update(60, Duration::from_millis(10)), 60);
+    }
+
+    #[test]
+    fn adaptive_render_cap_respects_manual_thirty_fps_setting() {
+        let mut cap = AdaptiveRenderCap::default();
+        for _ in 0..500 {
+            assert_eq!(cap.update(30, Duration::from_millis(3)), 30);
+        }
+    }
+
+    #[test]
+    fn adaptive_render_cap_resets_overload_counter_after_a_fast_frame() {
+        let mut cap = AdaptiveRenderCap::default();
+        for _ in 0..29 { cap.update(60, Duration::from_millis(22)); }
+        assert_eq!(cap.update(60, Duration::from_millis(10)), 60);
+        for _ in 0..29 { cap.update(60, Duration::from_millis(22)); }
+        assert_eq!(cap.update(60, Duration::from_millis(10)), 60);
+    }
 
     #[test]
     fn active_microphone_exclusively_owns_mouth_even_during_silence() {
@@ -1223,10 +1319,10 @@ pub extern "C" fn vtuber_engine_run(
             Path::new(&path),
         ))?;
 
+        let mut render_cap = AdaptiveRenderCap::default();
         while ENGINE_SESSION.load(Ordering::Acquire) == session {
             let frame_start = Instant::now();
-            let target_fps = RENDER_FPS.load(Ordering::Relaxed).clamp(10, 60) as u64;
-            let frame_interval = Duration::from_nanos(1_000_000_000 / target_fps);
+            let requested_fps = RENDER_FPS.load(Ordering::Relaxed).clamp(10, 60);
             let next_width = SURFACE_WIDTH.load(Ordering::Relaxed).max(1);
             let next_height = SURFACE_HEIGHT.load(Ordering::Relaxed).max(1);
             engine.resize(next_width, next_height);
@@ -1244,6 +1340,17 @@ pub extern "C" fn vtuber_engine_run(
             }
 
             let elapsed = frame_start.elapsed();
+            let previous_fps = render_cap.current_fps;
+            let effective_fps = render_cap.update(requested_fps, elapsed);
+            if effective_fps != previous_fps {
+                if effective_fps < requested_fps {
+                    warn!("[performance] render load is above budget; automatically capped at {} FPS (requested {})",
+                        effective_fps, requested_fps);
+                } else {
+                    info!("[performance] render target is now {} FPS", effective_fps);
+                }
+            }
+            let frame_interval = Duration::from_nanos(1_000_000_000 / u64::from(effective_fps));
             if elapsed < frame_interval {
                 thread::sleep(frame_interval - elapsed);
             }
