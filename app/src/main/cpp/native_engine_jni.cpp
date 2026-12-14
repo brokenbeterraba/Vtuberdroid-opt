@@ -1,6 +1,9 @@
 #include <jni.h>
 #include <android/native_window_jni.h>
+#include <android/bitmap.h>
 #include <android/log.h>
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 extern "C" {

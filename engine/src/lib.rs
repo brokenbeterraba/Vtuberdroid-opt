@@ -1022,9 +1022,9 @@ impl AdaptiveRenderCap {
                 self.overloaded_frames = 0;
             }
         } else {
-            // 18 ms allows small scheduling jitter but catches a sustained
-            // inability to meet a 60 FPS frame budget.
-            if render_work > Duration::from_millis(18) {
+            // 17 ms allows tiny scheduling jitter but detects a sustained
+            // inability to meet a 60 FPS (16.67 ms) frame budget.
+            if render_work > Duration::from_micros(17_000) {
                 self.overloaded_frames = self.overloaded_frames.saturating_add(1);
             } else {
                 self.overloaded_frames = 0;
@@ -1056,6 +1056,7 @@ fn resolve_parameter_index(parameter_ids: &[String], aliases: &[&str]) -> Option
 
 #[cfg(test)]
 mod parameter_mapping_tests {
+    use std::time::Duration;
     use super::{
         MAX_PHYSICS_STEPS_PER_RENDER_FRAME,
         model_fit_scale,
@@ -1074,6 +1075,16 @@ mod parameter_mapping_tests {
             assert_eq!(cap.update(60, Duration::from_millis(22)), 60);
         }
         assert_eq!(cap.update(60, Duration::from_millis(22)), 30);
+    }
+
+    #[test]
+    fn adaptive_render_cap_detects_a_frame_time_that_misses_sixty_fps() {
+        let mut cap = AdaptiveRenderCap::default();
+        for _ in 0..29 {
+            cap.update(60, Duration::from_micros(17_500));
+            assert_eq!(cap.current_fps, 60);
+        }
+        assert_eq!(cap.update(60, Duration::from_micros(17_500)), 30);
     }
 
     #[test]
