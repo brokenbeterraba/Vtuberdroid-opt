@@ -111,11 +111,22 @@ public final class AppSettings {
     public static String language(Context context) {
         String selected = string(context, APP_LANGUAGE, "system");
         if (!"system".equals(selected)) return selected;
-        Locale locale = Build.VERSION.SDK_INT >= 24 ? context.getResources().getConfiguration().getLocales().get(0)
+
+        Locale locale = Build.VERSION.SDK_INT >= 24
+                ? context.getResources().getConfiguration().getLocales().get(0)
                 : context.getResources().getConfiguration().locale;
-        String language = locale == null ? "pt" : locale.getLanguage();
-        return ("pt".equals(language) || "en".equals(language) || "es".equals(language)
-                || "fr".equals(language)) ? language : "pt";
+        if (locale == null) return "pt";
+
+        String language = locale.getLanguage();
+        if ("pt".equals(language) || "en".equals(language)
+                || "es".equals(language) || "fr".equals(language)) return language;
+
+        // Use the country from Android's locale only; this does not request GPS/location access.
+        String country = locale.getCountry().toUpperCase(Locale.ROOT);
+        if (java.util.Arrays.asList("BR","PT","AO","MZ","CV","GW","ST","TL","GQ").contains(country)) return "pt";
+        if (java.util.Arrays.asList("ES","MX","AR","BO","CL","CO","CR","CU","DO","EC","SV","GT","HN","NI","PA","PY","PE","PR","UY","VE").contains(country)) return "es";
+        if (java.util.Arrays.asList("FR","SN","CI","CM","CD","CG","GA","ML","NE","BF","TG","BJ","GN","MG","DJ","HT","RW","BI","CF","TD","KM").contains(country)) return "fr";
+        return "en";
     }
 
     public static String text(Context context, String source) {
