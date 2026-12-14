@@ -1026,8 +1026,11 @@ struct AdaptiveRenderCap {
 }
 
 impl AdaptiveRenderCap {
-    fn update(&mut self, requested_fps: u32, render_work: Duration) -> u32 {
+    fn update(&mut self, requested_fps: u32, cpu_render_work: Duration) -> u32 {
         let requested = requested_fps.clamp(10, 60);
+        let requested_frame_budget_ns = 1_000_000_000u64 / u64::from(requested);
+        let overload_threshold = Duration::from_nanos(requested_frame_budget_ns + 500_000);
+        let recovery_threshold = Duration::from_nanos(requested_frame_budget_ns * 3 / 4);
         if requested <= 30 {
             self.current_fps = requested;
             self.overloaded_frames = 0;
@@ -1045,7 +1048,7 @@ impl AdaptiveRenderCap {
 
         if self.current_fps < requested {
             // Recovery needs comfortable headroom, not merely one good frame.
-            if render_work < Duration::from_micros(12_500) {
+            if cpu_render_work < recovery_threshold {
                 self.headroom_frames = self.headroom_frames.saturating_add(1);
             } else {
                 self.headroom_frames = 0;
@@ -1056,9 +1059,8 @@ impl AdaptiveRenderCap {
                 self.overloaded_frames = 0;
             }
         } else {
-            // 17 ms allows tiny scheduling jitter but detects a sustained
-            // inability to meet a 60 FPS (16.67 ms) frame budget.
-            if render_work > Duration::from_micros(17_000) {
+            // A small tolerance above the requested frame budget filters jitter.
+            if cpu_render_work > overload_threshold {
                 self.overloaded_frames = self.overloaded_frames.saturating_add(1);
             } else {
                 self.overloaded_frames = 0;
@@ -1121,6 +1123,18 @@ mod parameter_mapping_tests {
             assert_eq!(cap.current_fps, 60);
         }
         assert_eq!(cap.update(60, Duration::from_micros(17_500)), 30);
+    }
+
+    #[test]
+    fn adaptive_render_cap_respects_intermediate_requested_rates() {
+        let mut cap = AdaptiveRenderCap::default();
+        for _ in 0..50 {
+            assert_eq!(cap.update(40, Duration::from_millis(22)), 40);
+        }
+        for _ in 0..29 {
+            assert_eq!(cap.update(40, Duration::from_millis(27)), 40);
+        }
+        assert_eq!(cap.update(40, Duration::from_millis(27)), 30);
     }
 
     #[test]
@@ -1403,20 +1417,22 @@ pub extern "C" fn vtuber_engine_run(
                 }
             }
 
-            let elapsed = frame_start.elapsed();
+            // This measures CPU-side work through queue submission/present,
+            // not GPU completion. GPU-bound models still need physical profiling.
+            let cpu_render_work = frame_start.elapsed();
             let previous_fps = render_cap.current_fps;
-            let effective_fps = render_cap.update(requested_fps, elapsed);
+            let effective_fps = render_cap.update(requested_fps, cpu_render_work);
             if effective_fps != previous_fps {
                 if effective_fps < requested_fps {
-                    warn!("[performance] render load is above budget; automatically capped at {} FPS (requested {})",
+                    warn!("[performance] CPU render work is above budget; automatically capped at {} FPS (requested {})",
                         effective_fps, requested_fps);
                 } else {
                     info!("[performance] render target is now {} FPS", effective_fps);
                 }
             }
             let frame_interval = Duration::from_nanos(1_000_000_000 / u64::from(effective_fps));
-            if elapsed < frame_interval {
-                thread::sleep(frame_interval - elapsed);
+            if cpu_render_work < frame_interval {
+                thread::sleep(frame_interval - cpu_render_work);
             }
         }
         Ok::<(), String>(())

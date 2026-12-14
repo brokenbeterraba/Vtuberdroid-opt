@@ -62,7 +62,14 @@ final class FacePoseMath {
                 case 90:  c = 0.0;  s = -1.0; break;
                 case 180: c = -1.0; s = 0.0;  break;
                 case 270: c = 0.0;  s = 1.0;  break;
-                default:  c = 1.0;  s = 0.0;  break;
+                default: {
+                    // Keep compatibility with non-cardinal callers; camera
+                    // sensor values normally arrive quantized to right angles.
+                    double angle = Math.toRadians(-normalizedRotation);
+                    c = Math.cos(angle);
+                    s = Math.sin(angle);
+                    break;
+                }
             }
 
             double n00 = c * r00 - s * r10;

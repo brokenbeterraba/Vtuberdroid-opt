@@ -49,7 +49,7 @@ Há código de integração opcional com Shizuku e um serviço auxiliar que tent
 - Captura de câmera com Camera2 e seleção frontal/traseira; a entrada efetiva do FaceTrack é limitada a 640×480 para evitar custo sem ganho de inferência em 720p/1080p/2K/4K.
 - FaceTrack local com MediaPipe Face Landmarker.
 - Lip sync por nível RMS capturado pelo microfone; depende de permissões e dos parâmetros de boca do avatar.
-- Configurações independentes para FPS de câmera, renderizador e física, além de resolução limitada de entrada, sensibilidade e suavização.
+- Configurações independentes para FPS de câmera, renderizador e física, além de resolução limitada de entrada, sensibilidade e suavização; o renderizador reduz metas acima de 30 FPS para 30 quando identifica sobrecarga CPU sustentada.
 - Limites configuráveis de tamanho e orçamento de memória das texturas.
 - Diagnóstico visual do FaceTrack e exportação de logs.
 
