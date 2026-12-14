@@ -965,6 +965,12 @@ public final class OverlayService extends Service {
             if (isAssetInsideActiveModel(path)) nativeSetVariant(path, true);
             else VtuberLog.w("ModelVariant", "Saved variant skipped because it is outside the selected model: " + path);
         }
+        Set<String> hiddenParts = new HashSet<>(getSharedPreferences("vtuberdroid_parts", MODE_PRIVATE)
+                .getStringSet(key, Collections.emptySet()));
+        for (String partId : hiddenParts) {
+            if (isSafePartId(partId)) nativeSetPartVisibility(partId, false);
+            else VtuberLog.w("ModelPart", "Saved part visibility skipped because its ID is invalid");
+        }
         String expressionKey = key + ":face_expression";
         String savedFaceExpression = getSharedPreferences("vtuberdroid_models", MODE_PRIVATE)
                 .getString(expressionKey, null);
@@ -2597,7 +2603,7 @@ public final class OverlayService extends Service {
         if (partId == null || partId.isEmpty() || partId.length() > 128) return false;
         for (int i = 0; i < partId.length(); i++) {
             char c = partId.charAt(i);
-            if (Character.isISOControl(c) || c == '/' || c == '\\\\') return false;
+            if (Character.isISOControl(c)) return false;
         }
         return true;
     }
